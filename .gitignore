@@ -1,0 +1,107 @@
+# Windows reserved device name (WSL artifact, cannot be git-tracked)
+nul
+
+# Secrets — NEVER commit
+config.yaml
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# Data outputs (large, regeneratable)
+outputs/
+data/raw/
+data/labels/
+data/staging/
+data/curated/
+data/reference/
+data/panels/
+data/*.zip
+data/高德poi数据/
+data/catalog/snapshots/
+data/catalog/migrations/
+data/catalog/inventories/
+.runtime/
+cache
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Virtual env
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Temporary
+*.tmp
+*.log
+MIT_summer_code_*.tar.gz
+MIT_summer_code_*.tar.gz.sha256
+/MIT_summer_code.tar.gz
+/MIT_summer_code.tar.gz.sha256
+/causal_presentation_sample_*.tar.gz
+/causal_presentation_sample_*.tar.gz.sha256
+/causal_presentation_sample_results_*.pptx
+/causal_presentation_sample_results_*.pptx.inspect.ndjson
+/causal_presentation_sample_results_*/
+.tmp/
+tmp/
+.r-lib/
+
+# Generated causal/model releases
+data/causal/releases/
+data/model_inputs/
+
+# Actual on-disk layout (data/active, data/archive): only the small curated
+# catalog files and treatment lists are versioned; everything heavy or
+# regeneratable is ignored.
+data/archive/
+data/active/curated/
+data/active/labels/
+data/active/panels/
+data/active/reference/
+data/active/causal/accessibility_features/
+data/active/causal/feature_store/
+data/active/causal/formal_matching_inputs/
+data/active/causal/grid_universe/
+data/active/causal/transit_snapshots/
+data/active/causal/releases/
+data/active/cell_inputs/
+data/active/pretrain_inputs/
+data/active/streetview_features/
+data/active/catalog/snapshots/
+data/active/catalog/migrations/
+data/active/catalog/inventories/
+data/active/model_inputs/
+data/active/alphaearth/
+data/active/alphaearth_grid/
+data/active/dofa_neighbor/
+data/active/intervention_grid/
+data/active/multimodal_inputs/
+data/active/neighborhood_state/
+data/active/satellite_context_1500m/
+data/active/satellite_event_sequences/
+data/active/satellite_grid_images/
+data/active/streetview_grid/
+
+# Local checksum files from earlier server transfers
+.stc_acceptance_transfer_*_SHA256SUMS.local
+
+# Third-party checkouts, checkpoints and wheels (e.g. DOFA)
+/external/
+
+# Slides, seminar material and personal notes (kept on disk, not versioned)
+docs/presentations/
+seminar_materials/
+研究思路.docx

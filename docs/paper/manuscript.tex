@@ -1,0 +1,397 @@
+\documentclass[preprint,12pt,authoryear]{elsarticle}
+
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{array}
+\usepackage{url}
+\usepackage{placeins}
+\setlength{\emergencystretch}{2em}
+\usepackage[hidelinks]{hyperref}
+
+% Relax LaTeX float placement so multi-panel figures stay within their sections
+% instead of queuing to the end of the manuscript.
+\makeatletter
+\setlength{\@fptop}{0pt}
+\setlength{\@fpsep}{14pt}
+\setlength{\@fpbot}{0pt plus 1fil}
+\makeatother
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\bottomfraction}{0.92}
+\renewcommand{\textfraction}{0.06}
+\renewcommand{\floatpagefraction}{0.75}
+\setlength{\textfloatsep}{14pt plus 3pt minus 3pt}
+\setlength{\floatsep}{12pt plus 3pt minus 3pt}
+
+\journal{Computers, Environment and Urban Systems}
+\bibliographystyle{elsarticle-harv}
+
+% Red markers for numbers or text that depend on the production label release
+% and representation runs. Pilot values inside a marker are for orientation only.
+\newcommand{\pend}[1]{\textcolor{red}{[PENDING: #1]}}
+\newcommand{\todo}[1]{\textcolor{blue}{[TODO: #1]}}
+
+\begin{document}
+
+\begin{frontmatter}
+
+\title{Learning how places respond: Intervention-conditioned urban representations from causal metro-opening effects}
+
+\author[a]{[AUTHOR NAME]\corref{cor1}}
+\author[a]{[AUTHOR NAME]}
+\affiliation[a]{organization={[AFFILIATION]}, city={[CITY]}, country={[COUNTRY]}}
+\cortext[cor1]{Corresponding author.}
+\ead{[EMAIL]}
+
+\begin{abstract}
+Urban representations---including general-purpose geospatial foundation models---encode what places look like and how they function today, yet neighborhoods with similar appearance often respond very differently to the same infrastructure investment. We introduce an \emph{intervention-conditioned urban representation} paradigm that organizes urban space by causal responses to metro station openings rather than observational similarity, using 5,246 resolved station events across 44 Chinese cities on a fixed 500\,m grid. We first demonstrate a general methodological pitfall in supervising representations with unit-level causal estimates: under conventional single-control matching and raw commercial point-of-interest (POI) panels, predictive accuracy is dominated by pre-opening divergence, density-dependent source shifts, and estimator heterogeneity rather than true response heterogeneity, while between-city differences explain only 1.5--3.2\% of label variance. To overcome this pitfall, we construct audited causal supervision from six-digit POI records and Black Marble nighttime lights, separating first-time station openings from transfer line additions, excluding persistent water bodies and 1.5--3\,km spillover zones from the donor pool, incorporating a one-year anticipation window, and gating every outcome--estimator pair against identical placebo openings on never-treated grids. Decoupling the exported state embedding $z_i=f_\theta(S_i)$ from station and city context enables both cross-city analog-station retrieval and zero-shot generation of city-wide prospective response maps across unserved grids in unseen cities. \pend{Main results: share of outcome--estimator combinations admitted by the placebo gates; cross-city predictability of real versus placebo labels; gains in analog retrieval and station-level label-free targeting uplift over AlphaEarth, tabular learners, and end-to-end CATE baselines in held-out cities.}
+\end{abstract}
+
+\begin{keyword}
+Causal inference \sep Urban representation learning \sep Transit-oriented development \sep Points of interest \sep Nighttime lights \sep Placebo test \sep Cross-city transfer
+\end{keyword}
+
+\begin{highlights}
+\item Intervention-conditioned embeddings group places by policy response, not appearance.
+\item Naive grid-level causal labels mainly encode pre-opening divergence and source jumps.
+\item Audited POI labels, 3\,km land donors, and placebo gates isolate learnable responses.
+\item Pre-opening state embeddings map prospective transit responses across unseen cities.
+\item \pend{Headline result of the representation in held-out cities.}
+\end{highlights}
+
+\end{frontmatter}
+
+% =====================================================================
+\section{Introduction}
+\label{sec:intro}
+
+When urban planners evaluate candidate corridors for a new metro line, two neighborhoods with nearly identical streetscapes, satellite textures, and commercial densities frequently diverge sharply after a station opens: one catalyzes dense transit-oriented development (TOD), whereas the other remains stagnant \citep{mayer2017,diao2017,bardaka2018}. Anticipating such spatially heterogeneous policy responses---and transferring empirical evidence from mature transit networks to new cities---sits at the intersection of two fields that have evolved largely apart. Quasi-experimental transport studies identify the causal effects of rail openings on housing, commerce, and urban form \citep{gonzalez2018,mayer2017}, while urban representation learning compresses multimodal urban data into transferable embeddings \citep{wang2020,li2023}, increasingly at global scale through geospatial foundation models \citep{brown2025alphaearth} and cross-city transfer frameworks \citep{wei2016,yang2025}.
+
+These two traditions do not combine automatically. Existing urban representations are fundamentally \emph{observational}: trained to reconstruct imagery, land cover, or static land use, they organize urban space by current state similarity ($\operatorname{sim}(z_i,z_j)\approx\operatorname{sim}(S_i,S_j)$). Prospective station planning, by contrast, requires an \emph{interventional} geometry in which neighborhoods lie close together when they respond similarly to a comparable transit shock ($\operatorname{sim}(z_i,z_j)\approx\operatorname{sim}(\tau_i,\tau_j)$). Two places can share nearly identical built form yet occupy opposite sides of the urban development elasticity curve---one saturated and constrained by mature land uses, the other poised for rapid commercial capitalization once accessibility jumps.
+
+Establishing an interventional representation paradigm poses three fundamental scientific questions that remain unanswered:
+\begin{itemize}
+\item \textbf{RQ1 (Causal learnability):} When unit-level counterfactual estimates are used as learning targets across thousands of micro-scale urban grids, how can genuine treatment-effect heterogeneity be separated from predictable estimation error, pre-opening divergence, and data-source artefacts?
+\item \textbf{RQ2 (Interventional versus observational geometry):} Can an encoder trained solely on pre-opening multimodal states organize urban space by causal transit response more effectively than general-purpose observational embeddings (such as AlphaEarth), tabular predictors, or end-to-end conditional average treatment effect (CATE) learners in held-out cities?
+\item \textbf{RQ3 (Prospective planning transfer):} Once decoupled from station metadata, can a learned state representation generalize zero-shot across unserved grids in an unseen city to reveal prospective TOD response surfaces and cross-city analog stations?
+\end{itemize}
+
+We address these questions using 5,246 resolved metro station events across 44 Chinese cities on a fixed 500\,m lattice (Fig.~\ref{fig:overview}A, Fig.~\ref{fig:method}). \pend{Headline empirical claim: e.g., ``Across held-out cities, our intervention-conditioned representation is the only embedding that exceeds both appearance-similarity baselines and the placebo-opening noise floor, raising response retrieval by X\% and station-level label-free targeting uplift by Y\% over AlphaEarth.''}
+
+Our study makes three interrelated contributions to urban science and geospatial artificial intelligence. First, we formulate \emph{intervention-conditioned urban representation learning}, decoupling a strictly pre-opening state embedding $z_i=f_\theta(S_i)$ from station intervention attributes $T_i$ and city context $C_i$ so that $z_i$ predicts a $3\times3$ catchment response map during training and generalizes zero-shot to any unserved grid during prospective planning. Second, we expose why conventional grid-level causal supervision is deceptively learnable and introduce an audited causal supervision protocol---combining harmonized six-digit POI and nighttime-light outcomes, 3\,km land-only donor exclusion against spatial displacement, and identical placebo openings on never-treated grids---that establishes an explicit noise floor for admission and evaluation. Third, we benchmark the paradigm across five-fold held-out city splits against pre-trend extrapolation, tabular models, end-to-end CATE learners, and AlphaEarth, introducing a label-free station targeting uplift that avoids circular evaluation on constructed labels and demonstrating city-wide prospective response mapping in unseen cities.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_overview.pdf}
+\caption{\textbf{Study area and headline cross-city performance.} (A) Metro station events (grey points) across 44 Chinese cities (circles scaled by event count). (B) Correlation between predicted and estimated responses in held-out cities by outcome: bars show the intervention-conditioned representation, solid ticks the strongest baseline, and dashed ticks the placebo-opening noise floor. \pend{Panel B uses placeholder values.}}
+\label{fig:overview}
+\end{figure}
+
+The remainder of the paper proceeds as follows. Section~\ref{sec:related} synthesizes the literatures on causal transit evaluation, urban representation learning, and causal machine learning into a unified conceptual framework. Section~\ref{sec:methods} presents the methodology, covering audited causal supervision, the intervention-conditioned representation model, and the cross-city evaluation protocol (with full data-curation and architectural specifications documented in Appendices~\ref{app:robustness}--\ref{app:architecture}). Section~\ref{sec:results} reports empirical findings, Section~\ref{sec:discussion} discusses theoretical and planning implications alongside limitations, and Section~\ref{sec:conclusion} concludes.
+
+\FloatBarrier
+
+% =====================================================================
+\section{Literature review and conceptual framework}
+\label{sec:related}
+
+\subsection{Causal evaluation of urban transit investments}
+
+Empirical research on urban rail demonstrates that transit effects vary strongly across outcomes, spatial scales, and institutional contexts. At the metropolitan scale, rail expansion shapes employment, firm location, population, and aggregate urban growth \citep{mayer2017,gonzalez2018}. At the neighborhood scale, accessibility gains capitalize into local land markets and commercial activity while generating spatial spillovers and localized displacement \citep{diao2017,bardaka2018,butts2021}. Furthermore, because major transit projects are announced and constructed years before revenue service begins, anticipatory adjustments frequently precede the official opening date \citep{mcmillen2004,agostini2008}.
+
+Recent advances in panel econometrics address staggered adoption and heterogeneous treatment effects by avoiding contaminated two-way fixed-effects comparisons \citep{goodmanbacon2021,callaway2021,sun2021}. Unit-level counterfactuals can be constructed via covariate and history matching \citep{abadie2006,stuart2010,imai2023}, synthetic control and interactive fixed effects \citep{abadie2010,xu2017}, or matrix completion \citep{athey2021}. Yet pre-treatment fit alone cannot guarantee unbiased counterfactuals \citep{roth2023}; credible identification requires explicit anticipation windows, sensitivity bounds for parallel-trend violations \citep{rambachan2023}, and placebo assignments to untreated units \citep{bertrand2004,abadie2010}. Here we extend placebo logic from average-effect inference to supervised learning: placebo openings passed through the identical estimation protocol define the empirical noise floor that learnable treatment-effect heterogeneity must exceed.
+
+\subsection{Urban representation learning and causal machine learning}
+
+Urban representation learning compresses heterogeneous urban observations---including POIs \citep{yao2017}, street-view imagery \citep{wang2020}, human mobility check-ins \citep{zhang2020}, building footprints \citep{li2023}, and medium-resolution satellite imagery \citep{jean2016,xu2025}---into low-dimensional embeddings for downstream prediction and cross-city transfer \citep{wei2016,yang2025}. Recent geospatial foundation models such as AlphaEarth Foundations \citep{brown2025alphaearth} generalize this paradigm globally by distilling multi-sensor Earth observation into dense annual embedding fields. Despite their descriptive power, these models optimize \emph{observational} reconstruction or contrastive objectives: scaling Earth-observation pretraining refines static land-cover and morphological similarity, but does not align embedding geometry with causal responsiveness to an infrastructure intervention.
+
+A growing literature bridges causal reasoning and machine learning. In urban domains, studies have used representation learning to adjust for non-local spatial confounding \citep{tec2023}, guide origin--destination forecasting \citep{zeng2022}, or simulate planning interventions with generative models \citep{fang2025}, while theoretical work investigates latent causal factor recovery under interventions \citep{ahuja2023}. Separately, causal machine learning methods such as meta-learners \citep{kunzel2019} and causal forests \citep{wager2018} directly estimate conditional average treatment effects (CATE) for a single outcome. Our paradigm bridges these strands: rather than fitting an isolated scalar CATE regressor, we learn a shared, multi-outcome state representation that supports cross-city analog-station retrieval and city-wide prospective mapping, while treating the auditability and placebo-tested reliability of the causal supervision as a core part of the learning problem.
+
+\subsection{Conceptual framework: why appearance diverges from policy response}
+
+Urban economic theory explains why two visually identical neighborhoods need not respond identically to a new metro station. First, \emph{development elasticity and saturation} create a non-monotonic response profile: highly built-up urban cores already possess dense accessibility and limited redevelopable land, whereas semi-developed suburban nodes with latent demand and available land parcels exhibit far greater commercial elasticity. Second, \emph{access creation versus marginal hub expansion} separates first-time station openings---which introduce rapid transit to a previously unserved catchment---from adding a new line to an already connected transfer hub. Third, \emph{spatial redistribution} means that accessibility gains around a new station can draw footfall away from adjacent non-station corridors 1.5--3\,km away \citep{butts2021}. An intervention-conditioned representation must therefore encode not merely what a grid looks like, but where it sits along these developmental and network-accessibility gradients---and its supervision must isolate causal responses from pre-existing growth trends and data-release artefacts.
+
+% =====================================================================
+\section{Methodology}
+\label{sec:methods}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_method.pdf}
+\caption{\textbf{Framework for audited causal supervision and intervention-conditioned representation learning.} (A) Event-time structure: two matching/baseline years precede a one-year anticipation window counted as part of the response, while year $-4$ serves as a held-out pre-trend placebo. (B) Spatial unit design: each station encompasses its central 500\,m grid and eight surrounding ring grids; land-only donors lie at least 3\,km from any station to avoid intermediate-ring spillover. (C) End-to-end study workflow from harmonized raw records through placebo admission gates to representation training and city-wide prospective mapping.}
+\label{fig:method}
+\end{figure}
+
+\subsection{Study units, outcome harmonization, and donor design}
+\label{sec:data}
+
+The study spans 44 Chinese metro cities on a fixed 500\,m grid lattice. Resolving historical station records against network line-adjacency histories yields 5,246 events between 2010 and 2025: 5,002 \emph{first-time openings} (primary treatment) and 244 \emph{transfer line additions} (hub-expansion treatment), estimated and gated separately (see Appendix~\ref{app:curation} for the station-date audit and sample attrition funnel). Each event comprises its central 500\,m cell and eight surrounding ring cells covering the station's walking catchment. Overlapping ring claims are assigned to the nearest centre and earliest opening, with the count of covering windows retained as an intervention attribute. Whenever a subsequent station or line addition enters a cell's $3\times3$ footprint, post-opening observations are right-censored from that later event's opening year minus the anticipation length $A$. Cells belonging to the same station share one shock, so inference and cross-validation are always grouped by station and city.
+
+To construct valid counterfactuals for first-time openings, eligible donors are restricted to never-treated \emph{land} cells located at least 3\,km from any current or future station polygon (robustness: 2\,km and 4\,km), yielding 3.27 million donor grids across the 44 cities. This specification reflects two empirical diagnostics documented in Appendix~\ref{app:curation}: excluding persistent water bodies removes maritime and lake grids that previously dominated coastal donor pools, and expanding the buffer from 1.5\,km to 3\,km prevents contamination from negative commercial spillover observed in the 1.5--3\,km ring \citep{butts2021}. For transfer line additions, donors are drawn from existing-station catchments already open prior to the placebo year with no new line entering the window.
+
+Outcome supervision draws on two independent data sources representing urban function and human activity:
+\begin{itemize}
+\item \textbf{Harmonized POI functional counts:} Because annual Amap releases undergo density-dependent coverage expansions, schema changes, and mechanical insertion of newly opened station exits, we reconstruct functional counts directly from raw six-digit type codes (Appendix~\ref{app:curation}). Five primary functional groups---daily consumption, leisure and tourism, business and finance, public services, and automotive---sum to total activity; metro records (codes 1505--1506) serve exclusively as a timing diagnostic, while scenic spots and government agencies provide negative-control diagnostics where short-run transit responses should be weak. Vendor-corrupted city-year categories are masked as missing without interpolation to prevent backward temporal leakage. To neutralize cross-release batch effects \citep{bolstad2003}, each city--year distribution is rank-mapped to the city's 2018 distribution, while raw harmonized $\log(1+x)$ counts are retained as a parallel specification.
+\item \textbf{Nighttime lights:} Monthly and annual NASA Black Marble radiance (VNP46A2; \citealp{roman2018}) is aggregated per 500\,m cell and transformed via inverse hyperbolic sine without cross-year rank mapping. A third candidate outcome, Landsat/Sentinel-2 normalized difference built-up index \citep{zha2003}, failed the five-city pilot admission gate even after land-only inter-sensor calibration ($\operatorname{var}(L^{\text{real}})\le\operatorname{var}(L^{\text{placebo}})$) and was therefore excluded from primary supervision (Appendix~\ref{app:curation}). Population grids are modelled products with version breaks and are likewise excluded as outcomes.
+\end{itemize}
+
+\subsection{Counterfactual estimation and placebo-floor admission gates}
+\label{sec:labels}
+
+Let event period $0$ denote the opening year (or month for monthly nighttime lights) and $A=1$ year denote the main anticipation window (robustness: $A\in\{0,2\}$), aligned with the 12-month anticipation buffer of the pre-opening transit snapshots. The two preceding periods, $\mathcal{M}_i=\{-(A+2),-(A+1)\}=\{-3,-2\}$, define both the matching window and the baseline $B_{ik}=|\mathcal{M}_i|^{-1}\sum_{s\in\mathcal{M}_i}Y_{ik,s}$, while period $-(A+3)=-4$ is withheld from estimation as an out-of-sample pre-trend placebo (Fig.~\ref{fig:method}A). Post-opening effects are estimated over horizons $h\in\{1,\dots,5\}$ years (or $1,3,6,12,18,24,36$ months for monthly lights), subject to data-end and subsequent-event censoring.
+
+We evaluate three unit-level counterfactual estimators on the same event windows. In \emph{two-stage multi-control matching} (primary supervision source), stage one selects the 15 same-city donors closest to treated cell $i$ in standardized outcome levels across all primary families jointly over $\mathcal{M}_i$; stage two ranks these candidates by standardized Euclidean distance on nine static location and pre-opening transit-network covariates and averages the closest $M=5$ controls $\mathcal{J}_i$ (robustness: $M\in\{1,3,10\}$; \citealp{abadie2006,stuart2010,austin2010}). The matched causal response label is
+\begin{equation}
+L_{ikh}=\left(Y_{ik,h}-B_{ik}\right)-\frac{1}{|\mathcal{J}_i|}\sum_{j\in\mathcal{J}_i}\left(Y_{jk,h}-B_{jk}\right),
+\label{eq:label}
+\end{equation}
+with control-side standard error given by the dispersion of control changes divided by $\sqrt{|\mathcal{J}_i|}$. As cross-estimator comparisons, we also fit cohort-level \emph{generalized synthetic control} (GSC; \citealp{xu2017}, with donor-estimated interactive fixed effects and rank chosen by averaging cross-validation error across five representative targets) and \emph{matrix completion} (MC; \citealp{athey2021}) on the 1,500 most-nominated donors per city--year cohort \citep{abadie2021}, withholding the placebo year from each target's fit. Aggregate causal effects are verified separately via heterogeneity-robust staggered event studies \citep{callaway2021,sun2021} with standard errors clustered by station, line, and city \citep{abadie2023cluster} and Rambachan--Roth parallel-trend sensitivity bounds \citep{rambachan2023}.
+
+To test whether unit-level labels contain learnable causal signal rather than predictable noise, never-treated donors receive \emph{placebo openings}: each inherits the opening date and ring offset of a randomly selected real treated cell and is drawn from donors closest to that cell on static covariates (without using outcome history), then passes through the identical estimation workflow. For each outcome, estimator, and specification, we evaluate three post-opening admission criteria:
+\begin{align}
+\text{bias} &= \frac{\left|\bar{L}^{\text{placebo}}\right|}{\operatorname{sd}(L^{\text{real}})}, &
+\rho &= 1-\frac{\operatorname{var}(L^{\text{placebo}})}{\operatorname{var}(L^{\text{real}})}, &
+\Delta &= r^{\text{real}}_{\text{cv}}-r^{\text{placebo}}_{\text{cv}},
+\label{eq:gates}
+\end{align}
+where $\rho$ estimates the signal variance share without relying on analytical standard errors and $r_{\text{cv}}$ is the leave-city-group cross-validated correlation of a ridge regression on identical pre-opening features. A combination enters representation training only when $\text{bias}\le 0.10$, $\rho\ge 0.10$, and $\Delta\ge 0.05$; any treated-specific pre-trend gap at $t=-4$ exceeding $0.10\,\text{sd}$ flags the combination for sensitivity analysis. All thresholds and robustness variants are frozen prior to full-scale execution (Appendix~\ref{app:robustness}).
+
+\subsection{Intervention-conditioned representation and prospective mapping}
+\label{sec:model}
+
+To shift from observational state encoding to interventional response geometry while enabling zero-shot transfer to unserved grids, we decouple each station $i$ into strictly pre-opening state $S_i$, intervention attributes $T_i$, and background context $C_i$:
+\begin{align}
+z_i &= f_\theta(S_i) \in \mathbb{S}^{d-1}, &
+t_i &= g_T(T_i), &
+b_i &= g_C(C_i).
+\label{eq:stc}
+\end{align}
+The unit-normalized embedding $z_i$ ($d=128$) depends \emph{exclusively} on local pre-opening state $S_i$, ensuring that $f_\theta$ reflects intrinsic local responsiveness rather than station metadata or city identity and can be applied to any unserved grid prior to station siting.
+
+The multimodal state encoder $f_\theta(S_i)$ combines three pre-opening streams via missingness-aware fusion (implementation details in Appendix~\ref{app:architecture}): (i) standardized pre-opening outcome histories with availability masks; (ii) verified pre-opening street-view panoramas embedded by a frozen vision backbone and aggregated through time-gap-conditioned attention; and (iii) annual six-band satellite sequences over the $1.5\,\text{km}$ ($3\times3$) neighborhood for event years $-6$ to $-1$, encoded at native resolution with centre-aware neighborhood attention and masked temporal integration. Context $C_i$ preserves valid pre-opening 64-dimensional AlphaEarth vectors directly alongside population histories and city summaries, substituting a learned missingness token for pre-2018 events without pre-opening AlphaEarth coverage rather than backfilling post-opening imagery.
+
+Conditioned on $(z_i,t_i,b_i)$, a spatial response head predicts the full $3\times3$ response map of station $i$ across admitted outcomes $k$ and horizons $h$:
+\begin{equation}
+\hat{L}_{i,(d_r,d_c),k,h}=g_\phi\!\left(z_i,\,t_i,\,b_i,\,e_{(d_r,d_c)},\,e_{\text{est}}\right),
+\label{eq:model_head}
+\end{equation}
+where $e_{(d_r,d_c)}$ encodes the relative ring offset and $e_{\text{est}}$ is included only when multiple gate-admitted estimators are co-trained. Predicting all nine cells from one station embedding $z_i$ captures spatial distance decay while keeping each station as one independent unit. Parameters $(\theta,\phi)$ minimize a station-normalized, reliability-weighted Huber objective:
+\begin{equation}
+\mathcal{L}(\theta,\phi)
+= \frac{1}{|\mathcal{B}|}\sum_{i\in\mathcal{B}}
+  \frac{\sum_{(d_r,d_c),k,h} m_{i,(d_r,d_c),k,h}\, w_{i,(d_r,d_c),k,h}\, \ell_\delta\!\left(\hat{L}_{i,(d_r,d_c),k,h} - L_{i,(d_r,d_c),k,h}\right)}
+       {\sum_{(d_r,d_c),k,h} m_{i,(d_r,d_c),k,h}\, w_{i,(d_r,d_c),k,h}},
+\label{eq:loss}
+\end{equation}
+where $m$ masks censored, missing, or gate-rejected targets (excluding transfer line additions), $w$ reflects design reliability and family balance, and $\ell_\delta$ is the Huber loss ($\delta=1.0$).
+
+Once trained, the decoupled state encoder enables \emph{zero-shot city-wide prospective mapping}. For every unserved land grid $g$ in a held-out city, we compute $z_g=f_\theta(S_g)$ (using the same missingness masks where street-view imagery is absent) and evaluate Eq.~\eqref{eq:model_head} under a standardized hypothetical station opening $T_{\text{std}}$ and city context $C_{\text{city}}$. This yields three planning products: a continuous prospective response surface, response-archetype zonation clustered in $z$-space (contrasted directly against observational AlphaEarth zones), and cross-city analog-station retrieval identifying historically comparable stations in training cities.
+
+\subsection{Cross-city evaluation protocol}
+\label{sec:evaluation}
+
+All evaluations hold out entire cities using five-fold splits of the 44 cities stratified by treated-unit count, repeated across three random seeds; hyperparameters and normalization statistics are fitted strictly within each training fold. We compare against five baseline groups: (B0) training-city mean and own pre-opening trend extrapolation; (B1) tabular learners on identical pre-opening inputs---ridge regression, nearest-neighbor analog stations, and LightGBM \citep{ke2017,grinsztajn2022}; (B2) end-to-end causal machine learning---X-learner \citep{kunzel2019} and causal forest \citep{wager2018}---trained directly on raw outcome changes of treated versus placebo donor units without using our constructed labels; (B3) frozen AlphaEarth embeddings \citep{brown2025alphaearth} with linear, nearest-neighbor, and gradient-boosted probes; and (B4) a conventional single-control baseline trained on naive unharmonized labels.
+
+We evaluate predictive skill relative to the training-fold mean, correlation with held-out labels, within-city rank correlation, and two \emph{station-level} targeting metrics: label-based targeting uplift (mean label of the top 20\% of \emph{stations} ranked by predicted centre or $3\times3$ catchment response within each held-out city, relative to the city mean) and \emph{label-free targeting uplift}. Ranking strictly across stations rather than pooling centre and ring cells prevents trivial inflation from predicting stronger centre than ring effects. To eliminate circularity from scoring on constructed labels, label-free uplift uses only raw outcome changes: within each held-out city, the raw change of the top 20\% of treated stations minus that of the remaining treated stations, minus the corresponding gap among placebo stations ranked by the same model. Every model is also trained on placebo-opening labels, and only performance above this placebo floor is interpreted as learned response heterogeneity. Finally, we audit representation geometry directly against AlphaEarth via cross-city analog retrieval and by overlaying realized held-out station openings onto city-wide prospective response maps.
+
+\FloatBarrier
+
+% =====================================================================
+\section{Results}
+\label{sec:results}
+
+\subsection{Why conventional grid-level causal labels are deceptively learnable}
+\label{sec:diagnosis}
+
+Before evaluating the audited framework, we examine why naive unit-level counterfactual supervision fails. Under a conventional specification---one matched control per 500\,m grid, the single year immediately preceding opening ($t=-1$) as baseline, unharmonized POI panels, and pooled matching and synthetic-control fallbacks---models trained on the resulting labels generalized poorly to held-out cities: nighttime-light predictions achieved $r=0.15$--$0.20$ ($R^2\approx 0.01$), and POI predictions reached $r=0.29$ ($R^2=0.11$). Table~\ref{tab:diagnosis} and Fig.~\ref{fig:diagnosis} decompose the underlying mechanisms. Cross-city level shifts were not the bottleneck: between-city variance accounted for only 1.5--3.2\% of total label variance, and test-city mean offsets for 1.5--7.5\% of baseline MSE.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_diagnosis.pdf}
+\caption{\textbf{Source artefacts and deceptive learnability in conventional grid-level causal labels.} (A) Total POI records across Amap releases, showing sharp jumps in 2015 and 2018. (B) Median change in log counts by 2013 grid density: coverage expansions concentrate in dense cells in 2015 and sparse cells in 2018. (C) Treated-minus-donor transport POI changes around opening, inflated by mechanical recording of station exits. (D) Strong negative correlation between naive labels and the estimator's own pre-opening pseudo-effect. (E) Pre-opening pseudo-effects are more predictable across cities than post-opening responses for three of five outcomes. (F) Averaging multiple matched controls substantially raises agreement between disjoint control sets.}
+\label{fig:diagnosis}
+\end{figure}
+
+\begin{table}[!htbp]
+\centering
+\caption{Diagnostic decomposition of conventional single-control causal labels (leave-city cross-validation on training cities unless noted).}
+\label{tab:diagnosis}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrr}
+\toprule
+ & \multicolumn{4}{c}{POI} & \\
+\cmidrule(lr){2-5}
+ & Count & Share & Entropy & Transport & Lights \\
+\midrule
+Between-city share of variance & 0.022 & 0.015 & 0.020 & 0.032 & 0.029 \\
+Ridge $R^2$, pre-opening inputs & 0.090 & 0.054 & 0.106 & 0.051 & 0.060 \\
+Ridge $R^2$, + access./location & 0.078 & 0.047 & 0.104 & 0.048 & 0.044 \\
+Corr.\ with pre-opening pseudo-effect & $-0.490$ & $-0.759$ & $-0.734$ & $-0.401$ & $-0.368$ \\
+Predictability $r$: response & 0.309 & 0.229 & 0.322 & 0.210 & 0.262 \\
+Predictability $r$: pseudo-effect & 0.074 & 0.820 & 0.576 & 0.538 & 0.187 \\
+Ridge $R^2$: matched labels & 0.082 & 0.095 & 0.128 & 0.025 & 0.021 \\
+Ridge $R^2$: synthetic-control labels & 0.072 & 0.393 & 0.159 & 0.512 & 0.089 \\
+\bottomrule
+\end{tabular}
+\\[2pt]
+\raggedright Share: commercial share; Lights: nighttime lights (VIIRS).
+\end{table}
+
+Instead, three structural artefacts dominated what models learned. First, anchoring the baseline at $t=-1$ while matching on $t=-3$ and $-2$ mechanically embeds any year-$-1$ divergence or transitory shock with opposite sign into the post-opening label, producing strong negative correlations between labels and pre-opening pseudo-effects ($r=-0.37$ to $-0.76$); for three of five outcomes, the pre-opening pseudo-effect was \emph{more} predictable across cities than the post-opening response itself (e.g., $r=0.820$ vs.\ $0.229$ for commercial share). Second, silently pooling matching and synthetic-control fallbacks mixed incompatible error structures (leave-city $R^2$ of 0.51 for GSC versus 0.03 for matching on transport POIs), while shifting estimator shares across splits caused out-of-sample sign reversals. Third, single-control matching injected substantial idiosyncratic control noise: disjoint single-control estimates agreed at only $r=0.56$--$0.77$, rising to $0.85$--$0.94$ once multiple controls were averaged (Fig.~\ref{fig:diagnosis}F). These findings directly answer RQ1: without source harmonization, multi-control averaging, explicit anticipation buffers, and placebo-floor gating, micro-scale causal labels reward models for fitting estimation error rather than policy response.
+
+\FloatBarrier
+
+\subsection{Label validity, spillover boundaries, and aggregate transit effects}
+\label{sec:label_results}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_label_quality.pdf}
+\caption{\textbf{Validity and signal-to-noise quality of audited causal labels.} (A) Event-time trajectories for treated cells and placebo openings with 95\% confidence intervals; the shaded band marks the one-year anticipation window and year $-4$ the held-out pre-trend placebo. (B) Leave-city cross-validated predictability of real versus placebo labels from identical pre-opening features; only the excess gap reflects learnable response heterogeneity. (C) Signal variance share $\rho=1-\operatorname{var}(L^{\text{placebo}})/\operatorname{var}(L^{\text{real}})$ as a function of averaged controls. \pend{Pilot values; replace with the 44-city production release.}}
+\label{fig:labelquality}
+\end{figure}
+
+\pend{Admission gate table across all outcomes $\times$ estimators $\times$ event types from the 44-city production release. Five-city pilot (Wuxi, Xi'an, Shanghai, Chengdu, Shenzhen; $A=1$, 3\,km land donors): for first-time openings, matching passed all six primary outcomes with low bias (0.015--0.057\,sd), high signal share $\rho$ (0.42--0.69 for POI groups, 0.53 for nighttime lights), low pre-trend gaps (0.004\,sd for daily consumption, 0.027\,sd for activity, 0.054\,sd for nighttime lights), and substantial cross-city learnability gaps over placebo openings ($+0.24$ for activity and daily consumption, $+0.43$ for nighttime lights), with raw and rank-normalized POI specifications closely agreeing. Conversely, transfer line additions and NDBI failed the gates ($\rho\le 0$), confirming both the economic distinction between access creation and marginal hub expansion and the selectivity of the placebo gates.}
+
+\pend{Aggregate staggered event-study coefficients by outcome (including anticipation year $-1$, held-out placebo year $-4$, negative-control diagnostics on scenic spots and government agencies, Rambachan--Roth sensitivity bounds, and robustness to $A\in\{0,2\}$, $M\in\{1,3,10\}$, donor distance 2/4\,km, and raw versus rank-normalized counts).}
+
+\FloatBarrier
+
+\subsection{Cross-city representation performance}
+\label{sec:rep_results}
+
+\pend{Main cross-city benchmark against B0--B4 across five city folds and three seeds: predictive skill, correlation, within-city station rank correlation, and station-level label-based and label-free targeting uplift, each contrasted against its placebo-opening floor (Fig.~\ref{fig:overview}B and Fig.~\ref{fig:detail}, left). Directly answers RQ2 by quantifying whether causal supervision outperforms frozen AlphaEarth probes, tabular learners, and end-to-end CATE estimators.}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth,height=0.76\textheight,keepaspectratio]{figures/fig_detail.pdf}
+\caption{\textbf{Cross-city representation benchmarks and spatial response predictions.} Left: held-out city performance across methods and transfer modes ($k$-nearest neighbors with $k=1$ and $k=5$, and linear probe); error bars denote one standard error across folds and seeds, and dashed lines mark the placebo-opening floor. Right: estimated versus predicted $3\times3$ response map for a held-out station ($\star$) alongside the best baseline and pre-opening 1.5\,km satellite imagery. \pend{All panels use placeholder values except the satellite image.}}
+\label{fig:detail}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Response geometry and city-wide prospective mapping in unseen cities}
+\label{sec:prospective_results}
+
+\pend{Part 1 (Interventional versus observational geometry): Distance decay from centre to ring cells, clustering of $z_i$ into interpretable TOD response archetypes (e.g., high-elasticity activation, mature-core incremental renewal, low-response saturation), and quantitative/visual comparison against observational AlphaEarth clusters showing cross-city pairs that look alike yet respond differently.}
+
+\pend{Part 2 (City-wide prospective response maps answering RQ3): Zero-shot prospective response maps across all unserved land grids in 1--2 held-out cities under a standardized hypothetical opening $T_{\text{std}}$, contrasted against static commercial density / AlphaEarth zonation, overlaid with realized held-out station openings for blind visual and quantitative verification, and paired with retrieved cross-city analog stations.}
+
+\FloatBarrier
+
+% =====================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+Our diagnostic decomposition yields a general methodological principle for causal urban machine learning. Unit-level counterfactual estimates inevitably combine genuine treatment-effect heterogeneity with structured estimation error arising from residual pre-opening imbalance, density-dependent data-release shifts, and estimator heterogeneity. Because these error components are themselves predictable from pre-opening features, standard held-out accuracy can reward models that merely learn estimation artefacts. Running identical placebo openings on never-treated grids exposes this trap directly: requiring both label variance ($\rho$) and cross-city predictability ($\Delta$) to exceed the placebo floor---and corroborating planning value with station-level label-free targeting uplift---provides a portable validation standard for any study learning from quasi-experimental labels.
+
+From an urban-science perspective, the framework clarifies the complementarity between general-purpose geospatial foundation models and intervention-conditioned representations. Models such as AlphaEarth \citep{brown2025alphaearth} deliver an unprecedented, globally consistent substrate of observational urban state, yet static similarity does not capture developmental elasticity under a policy shock. By building on top of observational foundation embeddings and multimodal pre-opening imagery while supervising geometry with audited causal responses, our paradigm bridges Earth observation and prospective transit planning. Decoupling $z_i=f_\theta(S_i)$ from station attributes allows planners to score unserved corridors across an unseen city before construction, identify high-elasticity TOD zones that differ markedly from already-saturated commercial cores, and retrieve historically analogous stations from other cities.
+
+The empirical screening embedded in our design also produces substantive transit-economics insights. Separating first-time station openings from transfer line additions indicates that measurable neighborhood restructuring is driven primarily by new access creation rather than marginal hub expansion. Expanding donor exclusion from 1.5\,km to 3\,km reflects commercial displacement in intermediate corridors \citep{butts2021}, while the gate rejection of NDBI alongside the admission of POI and nighttime lights demonstrates that the placebo protocol filters out low-signal outcomes rather than admitting targets indiscriminately.
+
+Several limitations warrant caution. Residual pre-opening divergence in certain outcomes may reflect both project-induced urban renewal and endogenous corridor siting; accordingly, we report parallel-trend sensitivity bounds \citep{rambachan2023} and plan a not-yet-treated future-station robustness check alongside covariate-balance tables. The uniform one-year anticipation window aligns with the 12-month network-snapshot buffer rather than station-specific construction timelines, though $A\in\{0,2\}$ are assessed for robustness. Matched labels capture control-side sampling variance rather than full finite-sample uncertainty, and placebo-based reliability is a lower bound whenever placebo grids are noisier than treated grids. Finally, city-wide prospective maps evaluate hypothetical single-station openings under partial equilibrium without modeling network-wide general-equilibrium feedback across simultaneous multi-line expansions; extending the paradigm to joint network interventions remains an important avenue for future research. \todo{Add data-licence limitations for POI redistribution.}
+
+% =====================================================================
+\section{Conclusions}
+\label{sec:conclusion}
+
+We introduced an intervention-conditioned urban representation paradigm that organizes places by how they respond to metro station openings rather than how they appear prior to intervention. Across 44 Chinese cities, we showed that supervising representations with micro-scale causal estimates succeeds only when label construction, spillover boundaries, and placebo-floor admission are treated as integral components of the learning problem. Decoupling pre-opening state embeddings from station and city context bridges geospatial foundation models and prospective urban planning, enabling cross-city analog retrieval and zero-shot city-wide prospective response mapping. \pend{Closing sentence summarizing the final empirical gains and planning utility.}
+
+% =====================================================================
+\section*{CRediT authorship contribution statement}
+\todo{Author roles following the CRediT taxonomy.}
+
+\section*{Declaration of competing interest}
+\todo{Statement.}
+
+\section*{Declaration of generative AI and AI-assisted technologies in the writing process}
+\todo{Elsevier requires a statement if such tools were used in preparing the manuscript.}
+
+\section*{Data availability}
+\todo{Label release, code repository and the redistribution terms of each input source.}
+
+\section*{Acknowledgements}
+\todo{Funding and acknowledgements.}
+
+\FloatBarrier
+\appendix
+
+% =====================================================================
+\section{Pre-specified robustness specifications}
+\label{app:robustness}
+
+\begin{table}[!htbp]
+\centering
+\caption{Pre-specified robustness variants recorded in the frozen design specification.}
+\label{tab:robustness}
+\small
+\begin{tabular}{l>{\raggedright\arraybackslash}p{8cm}}
+\toprule
+Dimension & Main specification / variants \\
+\midrule
+Event types & first-time openings (training) / transfer line additions (evaluated separately) \\
+Anticipation window & 1 year / 0, 2 years \\
+Matched controls & 5 of 15 history-nearest candidates / 1, 3, 10 \\
+Donor exclusion distance & 3\,km land-only / 2\,km, 4\,km (plus not-yet-treated check) \\
+POI normalization & city--year rank mapping to 2018 / raw harmonized $\log(1+x)$ counts \\
+Estimators & matching (primary), generalized synthetic control, matrix completion \\
+Treated cells & centre and ring ($3\times3$) / centre only \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Data curation, station auditing, and outcome reconstruction}
+\label{app:curation}
+
+\paragraph{Station-date auditing and sample funnel.}
+Cross-checking 5,615 resolved station records against network line-adjacency histories identified 281 transfer stations whose opening date had been overwritten by a later-opening line; restoring earliest opening dates (moving 57 pre-2010 openings out of the 2010--2025 window and 11 into it) and separating subsequent lines yields 5,002 first-time openings and 244 transfer line additions. Subsequent-event censoring affects 7.3\% of first-time opening cells. Under $A=1$, 3,406 first-time openings (24,846 cells; 24,259 with $\ge 1$ post year and 18,640 with $\ge 3$ post years) are match-estimable (2015--2023), and 2,537 are GSC/MC-estimable (2018--2023); 153 transfer line additions are match-estimable and 117 GSC/MC-estimable. All 485 opening-month transit snapshots were rebuilt using strictly stations opened at least 12 months before each event.
+
+\paragraph{Donor pool water filtering and spillover boundary.}
+Persistent water cells (414,116 grids with 2019--2024 median NDVI $\le -0.05$, representing up to 62\% of raw candidate donors in Shenzhen and 58\% in Shanghai) were removed from the donor universe, reducing land donors from 3.75M to 3.33M. Expanding the exclusion radius from 1.5\,km to 3\,km (after detecting $-0.17$ placebo daily-consumption bias in the 1.5--3\,km ring in Wuxi and Xi'an) yields 3.27M eligible land donors (minimum 9,974 in Shenzhen).
+
+\paragraph{POI source audit and reconstruction.}
+Annual Amap releases transition from city files (2012--2017) to national category files (2018--2024), with total records expanding from 5.67M (2012) to 17.65M (2015), 32.28M (2018), and 37.95M (2024) (Table~\ref{tab:poi_audit}). Rebuilding from six-digit type codes isolates five primary groups (daily consumption: 05--07; leisure/tourism: 08, 10, 11; business/finance: 12, 16; public services: 09, 13, 14; automotive: 01--04), separates mechanical rail records (1505--1506) as a timing diagnostic, retains bus stops (1507, from 2015), parking (1509), and companies (17, from 2016) as candidates, and masks four vendor-corrupted categories in Chongqing and Chengdu in 2023 (transport, companies, finance, science/education) as missing without interpolation.
+
+\begin{table}[!htbp]
+\centering
+\caption{Audit of annual Amap POI releases. Totals sum across the 44 cities; transport class counts are illustrated for Shanghai (metro: 1505, bus: 1507, parking: 1509).}
+\label{tab:poi_audit}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr>{\raggedright\arraybackslash}p{3.4cm}}
+\toprule
+Year & Records (M) & Metro & Bus & Parking & Source / note \\
+\midrule
+2012 & 5.67 & 1,031 & 0 & 11,605 & city files \\
+2014 & 6.90 & 1,566 & 0 & 21,481 & city files \\
+2015 & 17.65 & 1,433 & 16,433 & 33,512 & city files; no company records \\
+2017 & 23.44 & 1,684 & 15,844 & 43,107 & transit-access and indoor added \\
+2018 & 32.28 & 897 & 17,257 & 56,080 & national category files \\
+2024 & 37.95 & \pend{} & \pend{} & \pend{} & national category files \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{NDBI calibration and screening.}
+Landsat 8 (2014--2024) and Sentinel-2 (2019--2024) NDBI series were harmonized via land-only quantile mapping on overlapping years (median cross-sensor $r=0.78$, MAE $=0.039$). Despite improved continuity, both the composite series and a Landsat-only series failed the five-city pilot gate ($\operatorname{var}(L^{\text{real}})\le\operatorname{var}(L^{\text{placebo}})$) and were excluded from primary supervision.
+
+% =====================================================================
+\section{Multimodal encoder and satellite neighborhood archive}
+\label{app:architecture}
+
+\paragraph{Street-view and AlphaEarth inputs.}
+Verified pre-opening street-view panoramas ($t_{\text{capture}}<t_{\text{open}}$) are embedded via a frozen DINOv2 ViT-S/14 backbone; calendar-month gaps $d_m$ are compressed as $d_m/(d_m+12)$ to condition learned attention pooling. Strict pre-opening 64-dimensional AlphaEarth embeddings are available for 3,352 of 5,246 events (63.9\%); the remaining 1,894 pre-2018 openings retain explicit availability masks and a learned missingness token without post-opening substitution.
+
+\paragraph{Satellite neighborhood archive.}
+The 1.5\,km ($3\times3$) neighborhood archive contains 30,288 event-year frames for event years $-6$ to $-1$; 30,286 satisfy the 0.80 valid-pixel threshold. Sentinel-2 frames retain $150\times 150$ pixels at 10\,m spacing ($50\times 50$ per cell) and Landsat frames retain $51\times 51$ pixels ($17\times 17$ per cell, zero-padded on a $50\times 50$ canvas with pixel masks to avoid artificial upsampling). All frames passed identity, checksum, band-order, geometry, mask, and source-year checks with zero audit errors.
+
+\FloatBarrier
+\bibliography{references}
+
+\end{document}

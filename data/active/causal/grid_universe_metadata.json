@@ -1,0 +1,11 @@
+{
+  "schema": "counterfactual_grid_universe",
+  "cities": 44,
+  "all_grids": 3839581,
+  "experimental_grids": 5002,
+  "nonexperimental_grids": 3834579,
+  "persistent_water_grids": 414116,
+  "water_rule": "median NDVI 2019-2024 <= -0.05 (Sentinel-2, Landsat 8 where Sentinel-2 is missing)",
+  "selection_performed": false,
+  "note": "known_station_contamination is an audit flag, not a silent prefilter; persistent_water grids are excluded from donors by causal.units.donor_mask"
+}

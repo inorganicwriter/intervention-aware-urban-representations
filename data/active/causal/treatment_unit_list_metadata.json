@@ -1,0 +1,20 @@
+{
+  "source": "data\\active\\reference\\transit\\canonical_station_events_resolved.parquet",
+  "ordering": [
+    "opening_date",
+    "city_key",
+    "grid_id",
+    "event_type",
+    "station_event_id"
+  ],
+  "events": 5246,
+  "event_types": {
+    "opening": 5002,
+    "line_addition": 244
+  },
+  "opening_years": [
+    2010,
+    2025
+  ],
+  "previous_list_archived": "data\\archive\\superseded\\treatment_unit_list_before_first_opening_fix"
+}

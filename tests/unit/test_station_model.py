@@ -1,0 +1,82 @@
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from urban_intervention.representation.station_model import (  # noqa: E402
+    PretrainData,
+    StationConfig,
+    StationData,
+    _group_batches,
+    fit_station_model,
+    pretrain_encoder,
+    pretrain_masked_encoder,
+)
+
+SMALL = dict(d_model=16, n_heads=2, n_layers=1, z_dim=8, batch_size=64, patience=10, lr=3e-3)
+
+
+def _data(seed=0, n_stations=60, cells_per_station=3, n_fakes=150):
+    """Real cells: y = tau(x1) + bias(x0); pseudo-treated cells: y = bias(x0)."""
+    rng = np.random.default_rng(seed)
+    n_real = n_stations * cells_per_station
+    n = n_real + n_fakes
+    s = rng.normal(size=(n, 4)).astype(np.float32)
+    real = np.arange(n) < n_real
+    bias, tau = 1.0 * s[:, 0], 1.0 * s[:, 1]
+    y = np.stack([bias + tau * real, bias + 0.5 + tau * real], 1) + 0.1 * rng.normal(size=(n, 2))
+    sv = rng.normal(size=(n, 5)).astype(np.float32)
+    sv[~real] = np.nan  # pseudo-treated cells have no street view
+    group = np.r_[np.repeat(np.arange(n_stations), cells_per_station), n_stations + np.arange(n_fakes)]
+    data = StationData(
+        s=s, nb=rng.normal(size=(n, 8, 3)).astype(np.float32), t=rng.normal(size=(n, 2)).astype(np.float32),
+        y=y.astype(np.float32), se=np.full((n, 2), np.nan, np.float32), group=group,
+        w=np.ones(n, np.float32), city=np.array([f"c{g % 8}" for g in group]),
+        col_estimator=np.array([0, 1]), col_outcome=np.array([0, 0]), col_tau=np.array([0, 0]), n_tau=1,
+        sv=sv)
+    return data, real, bias, tau
+
+
+def test_group_batches_keep_stations_whole():
+    group = np.repeat(np.arange(50), 3)
+    batches = _group_batches(group, np.ones(150, bool), 20, np.random.default_rng(0))
+    assert sorted(np.concatenate(batches)) == list(range(150))
+    for b in batches:
+        assert all((group[b] == g).sum() == 3 for g in np.unique(group[b]))
+
+
+def test_joint_fit_separates_response_from_bias():
+    data, real, bias, tau = _data()
+    cfg = StationConfig(**SMALL, max_epochs=60)
+    out = fit_station_model(data, np.ones(len(real), bool), real, 0, cfg, device="cpu")
+    assert out["tau"].shape == (len(real), 1) and out["bias"].shape == (len(real), 2)
+    assert out["z"].shape == (len(real), cfg.z_dim) and np.isfinite(out["z"]).all()
+    assert np.corrcoef(out["tau"][:, 0], tau)[0, 1] > 0.8
+    assert np.corrcoef(out["bias"][:, 0], bias)[0, 1] > 0.8
+    assert abs(np.corrcoef(out["tau"][:, 0], bias)[0, 1]) < 0.4  # bias does not leak into tau
+
+
+def test_pretrained_encoder_loads_into_fine_tuning():
+    data, real, _, _ = _data(n_stations=20, n_fakes=40)
+    rng = np.random.default_rng(1)
+    pre = PretrainData(s=rng.normal(size=(300, 4)).astype(np.float32),
+                       nb=rng.normal(size=(300, 8, 3)).astype(np.float32),
+                       d=rng.normal(size=(300, 1)).astype(np.float32), city=np.array(["p"] * 300))
+    cfg = StationConfig(**SMALL, max_epochs=2, pretrain_epochs=1, pretrain_batch=128, ensemble=2)
+    pretrained = pretrain_encoder(data, pre, np.ones(300, bool), 0, cfg, device="cpu")
+    assert np.isfinite(pretrained["final_loss"])
+    out = fit_station_model(data, np.ones(len(real), bool), real, 0, cfg, pretrained, device="cpu")
+    assert np.isfinite(out["tau"]).all() and np.isfinite(out["bias"]).all()
+
+
+def test_masked_pretrain_encoder_loads_into_fine_tuning():
+    data, real, _, _ = _data(n_stations=20, n_fakes=40)
+    rng = np.random.default_rng(2)
+    pre = PretrainData(s=rng.normal(size=(200, 4)).astype(np.float32),
+                       nb=rng.normal(size=(200, 8, 3)).astype(np.float32),
+                       d=rng.normal(size=(200, 1)).astype(np.float32), city=np.array(["p"] * 200))
+    cfg = StationConfig(**SMALL, max_epochs=2, pretrain_epochs=1, pretrain_batch=64, pretrain_mode="masked")
+    pretrained = pretrain_masked_encoder(data, pre, np.ones(200, bool), np.ones(len(real), bool), 0, cfg, device="cpu")
+    assert np.isfinite(pretrained["final_loss"])
+    out = fit_station_model(data, np.ones(len(real), bool), real, 0, cfg, pretrained, device="cpu")
+    assert np.isfinite(out["tau"]).all() and np.isfinite(out["bias"]).all()

@@ -1,0 +1,374 @@
+version: 5
+updated: 2026-12-05
+canonical_key:
+  grid_year: [city_key, grid_id, year]
+  crs: EPSG:4326
+datasets:
+  metro_station_sources:
+    layer: raw
+    path: data/archive/raw/transit/{source}/{city_key}
+    sources: [amap_transit, openstreetmap, wikipedia, wikidata]
+    coverage: {cities: 44}
+    status: complete
+  city_boundaries:
+    layer: reference
+    path: data/active/reference/boundaries
+    source: gadm
+    spatial_unit: city
+    coverage: {cities: 44, temporal: static}
+    status: complete
+  city_grids_500m:
+    layer: reference
+    path: data/active/reference/grids
+    source: city_boundaries
+    primary_key: [city_key, grid_id]
+    spatial_unit: 500m_grid
+    coverage: {cities: 44, rows: 3839581}
+    status: complete
+  metro_treatment:
+    layer: curated
+    path: data/active/curated/treatment
+    sources: [amap_transit, openstreetmap, wikipedia, wikidata]
+    primary_key: [city_key, grid_id, year]
+    coverage: {cities: 44, years: [2010, 2025], rows: 61433296}
+    status: complete_with_source_uncertainty
+  viirs_grid_month:
+    layer: curated
+    path: data/active/curated/viirs/monthly
+    source: gee_viirs
+    source_product: NASA/VIIRS/002/VNP46A2
+    primary_key: [city_key, grid_id, year, month]
+    coverage: {cities: 44, months: 6864}
+    spatial_aggregation: center_in_cell_mean
+    provenance_fields: [valid_days_mean, source_point_count]
+    quality: {duplicate_rows: 0}
+    status: complete
+  viirs_grid_year:
+    layer: curated
+    path: data/active/curated/viirs_annual_aggregated
+    source: viirs_grid_month
+    source_product: NASA/VIIRS/002/VNP46A2
+    primary_key: [city_key, grid_id, year]
+    coverage: {cities: 44, years: [2012, 2024]}
+    spatial_aggregation: monthly_grid_mean_annual_mean
+    provenance_fields: [months_available, mean_valid_days, total_source_points, avg_rad_sd]
+    quality: {duplicate_rows: 0}
+    status: complete
+  sentinel2_grid_year:
+    layer: curated
+    path: data/active/curated/sentinel2
+    source: gee_sentinel2
+    primary_key: [city_key, grid_id, year]
+    coverage: {cities: 44, years: [2014, 2024], rows: 36832130}
+    spatial_aggregation: reduceRegions_mean_per_grid
+    quality: {duplicate_rows: 0}
+    status: complete
+  ndbi_grid_year:
+    layer: curated
+    path: data/active/curated/ndbi
+    sources: [gee_landsat_collection2_tier1_level2, gee_sentinel2]
+    builder: scripts/collection/build_ndbi_calibrated.py
+    primary_key: [city_key, grid_id, year]
+    coverage: {cities: 44, years: [2014, 2024]}
+    columns: {NDBI: calibrated Landsat 8 2014-2018 then Sentinel-2, NDBI_landsat: calibrated Landsat 8 every year}
+    calibration: per-city quantile map of Landsat 8 onto Sentinel-2, land grid-years 2019-2024
+    quality: {fit_report: ndbi_calibration.csv, continuity: outputs/data_verification/ndbi_continuity_network.csv}
+    status: complete
+  population_grid_year:
+    layer: curated
+    path: data/active/curated/population
+    sources: [worldpop_gee, worldpop_r2024b]
+    source_years: {worldpop_gee: [2010, 2014], worldpop_r2024b: [2015, 2024]}
+    source_transition: {year: 2015, note: product jump accepted by design, grid_level_ratios_range_250x}
+    primary_key: [city_key, grid_id, year]
+    coverage: {cities: 44, years: [2010, 2024], rows: 53214235}
+    quality: {duplicate_rows: 0}
+    status: complete
+  poi_grid_year:
+    layer: curated
+    path: data/active/curated/poi
+    source: amap_poi_archive
+    primary_key: [city_key, grid_id, year]
+    coverage: {cities: 44, years: [2012, 2024], city_years: 572, rows: 14394715}
+    breaks: {2018: source_and_taxonomy_change, 2019: vendor_level_shift}
+    status: complete_with_documented_breaks
+  road_network_grid:
+    layer: curated
+    path: data/active/curated/road_network
+    source: openstreetmap
+    primary_key: [city_key, grid_id]
+    coverage: {cities: 44, temporal: 2026_cross_section, rows: 3839581}
+    status: complete_cross_section
+  location_features:
+    layer: curated
+    path: data/active/curated/location_features
+    source: city_centers
+    primary_key: [city_key, grid_id]
+    coverage: {cities: 44, rows: 3839581}
+    variables: [dist_main_km, dist_nearest_subcentre_km, dist_nearest_centre_km]
+    method: utm_planar_distance_from_composite_centres
+    quality: {duplicate_rows: 0}
+    status: complete
+  accessibility_features:
+    layer: causal
+    path: data/active/causal/accessibility_features
+    source: [canonical_station_events, wikidata_adjacency]
+    primary_key: [treatment_order]
+    coverage: {events: 5246, openings: 5002, line_additions: 244}
+    variables:
+      - dist_nearest_station_m
+      - stations_500m / stations_800m / stations_1500m
+      - lines_in_1500m
+      - network_closeness
+      - is_transfer_station
+      - is_terminal_station
+      - is_new_line / is_extension
+      - stations_opened_same_month
+    method: wikidata_p197_graph_pre_treatment_snapshot
+    quality: {duplicate_rows: 0}
+    status: complete
+  wikidata_adjacency:
+    layer: reference
+    path: data/active/reference/transit/wikidata_adjacency.parquet
+    source: wikidata_sparql_p197
+    primary_key: [station_entity_id, adj_station_entity_id, city_key]
+    coverage: {cities: 44, edges: 19602}
+    status: complete
+  transit_snapshots:
+    layer: causal
+    path: data/active/causal/transit_snapshots
+    source: [canonical_station_events, wikidata_adjacency]
+    primary_key: [city_key, grid_id, opening_month]
+    coverage: {cities: 44, snapshots: 485, events: 5246}
+    variables:
+      - dist_nearest_station_m
+      - stations_500m / stations_800m / stations_1500m
+      - lines_in_1500m
+      - network_closeness
+    method: per_opening_month_pre_treatment_snapshot_all_grids
+    quality: {duplicate_rows: 0}
+    status: complete
+  housing_raw_sources:
+    layer: raw
+    path: data/archive/raw/housing
+    classes:
+      platform_exports: data/raw/housing/platform_exports
+      web_archives: data/raw/housing/web_archives
+      open_data: data/raw/housing/open_data
+      spatial_support: data/raw/housing/spatial_support
+    inventory: outputs/housing_acquisition/housing_raw_inventory.csv
+    migration_manifest: outputs/housing_acquisition/housing_raw_path_migration.csv
+    coverage: {files: 1710, bytes: 2210944189}
+    quality: {sha256_complete: true, source_filenames_modified: false}
+    status: organized_and_audited
+  nbs_hpi_city_year:
+    layer: label
+    path: data/active/labels/housing/city_hpi/hpi_city_yearly.parquet
+    source: nbs_70city
+    spatial_unit: city
+    coverage: {cities: 37, years: [2021, 2026]}
+    deprecated_expanded_asset: data/labels/housing/city_hpi/all_cities_hpi_yearly.parquet
+    status: city_level_valid_expanded_grid_assets_deprecated
+  housing_community_registry:
+    layer: reference
+    path: data/active/reference/housing/community_registry.parquet
+    sources: [lianjia_purchased, anjuke_cross_section, internet_archive_wayback, beijing_independent_aoi]
+    primary_key: [community_id]
+    coverage: {cities: 44, rows: 166079, unique_keys: 166079, spatially_located: 160279, unlocated_wayback_independent: 5800}
+    status: complete_with_unlocated_independent_communities
+  housing_community_aoi:
+    layer: reference
+    path: data/active/reference/housing/community_aoi.parquet
+    sources: [beijing_independent_aoi, anjuke_boundary, transaction_hull, calibrated_buffer]
+    primary_key: [aoi_variant, community_id]
+    coverage: {cities: 44, rows: 351081, primary_aois: 160279, admitted_aois: 351077}
+    crs: EPSG:4326
+    metric_processing: city_specific_utm
+    quality: {invalid_geometries: 0, duplicate_keys: 0, primary_outside_reference_grid: 1}
+    status: complete_with_explicit_exclusion
+  housing_community_grid_bridge:
+    layer: reference
+    path: data/active/reference/housing/community_grid_bridge.parquet
+    source: housing_community_aoi
+    primary_key: [aoi_variant, community_id, grid_id]
+    coverage: {cities: 44, rows: 1156224, admitted_aoi_variants: 351077}
+    spatial_aggregation: aoi_grid_intersection_area_weight
+    quality: {duplicate_keys: 0, maximum_weight_sum_error: 4.441e-16, minimum_admitted_raw_coverage: 0.9999978}
+    status: complete
+  housing_observations:
+    layer: curated
+    path: data/active/curated/housing/housing_observations
+    sources: [lianjia_purchased, internet_archive_wayback, anjuke_cross_section, open_research]
+    primary_key: [observation_id]
+    status: complete_source_preserving
+  housing_grid_month:
+    layer: panel
+    path: data/active/panels/housing_grid_month
+    primary_key: [city_key, grid_id, observed_month]
+    partitioning: city_file_with_source_companion
+    coverage: {cities: 44}
+    status: complete
+  housing_grid_quarter:
+    layer: panel
+    path: data/active/panels/housing_grid_quarter
+    primary_key: [city_key, grid_id, observed_quarter]
+    partitioning: city_file_with_source_companion
+    coverage: {cities: 44}
+    status: complete
+  housing_grid_year:
+    layer: panel
+    path: data/active/panels/housing_grid_year
+    primary_key: [city_key, grid_id, observed_year]
+    partitioning: city_file_with_source_companion
+    coverage: {cities: 44}
+    status: complete
+  canonical_metro_station_events:
+    layer: reference
+    path: data/active/reference/transit/canonical_station_events.parquet
+    source: wikidata_direct_P1619
+    primary_key: [station_event_id]
+    coverage: {cities: 44, years: [1966, 2025], rows: 6288, affecting_observed_housing_grids_1500m: 6047}
+    quality: {duplicate_keys: 0, missing_year_imputation: false, city_first_line_fallback: false}
+    status: complete_for_pre_estimation_review
+  canonical_metro_station_events_resolved:
+    layer: reference
+    path: data/active/reference/transit/canonical_station_events_resolved.parquet
+    sources: [canonical_metro_station_events, station_issue_resolution]
+    primary_key: [station_event_id]
+    coverage: {cities: 44, rows: 5615, primary_design_excluded_events: 26}
+    quality: {duplicate_keys: 0, unresolved_spatial_issues: 0, reviewed_decisions: 58}
+    status: complete_for_ddr001_spatial_design
+  competing_transit_events:
+    layer: reference
+    path: data/active/reference/transit/competing_transit_events.parquet
+    source: station_issue_resolution
+    primary_key: [station_event_id]
+    coverage: {rows: 2, modes: [yunba, tram]}
+    status: complete_for_temporal_risk_set_design
+  excluded_station_events:
+    layer: reference_audit
+    path: data/active/reference/transit/excluded_station_events.csv
+    source: station_issue_resolution
+    coverage: {rows: 68, outside_active_city_universe: 18, merged_duplicates: 22, primary_design_excluded: 26, competing_events: 2}
+    status: complete
+  lianjia_transaction_grid_year:
+    layer: label
+    path: data/active/labels/housing/transaction_price/lianjia
+    source: lianjia_purchased
+    primary_key: [city_key, grid_id, year]
+    coverage: {cities: 22, rows: 211337}
+    variants: [nearest_grid, aoi_buffer]
+    status: blocked_pending_explicit_variant_policy
+  wayback_housing_grid_year:
+    layer: label
+    path: data/active/labels/housing/historical_snapshot/wayback
+    source: internet_archive_wayback
+    primary_key: [city_key, grid_id, year]
+    coverage: {cities: 42, rows: 11922}
+    status: usable_with_caveats
+  anjuke_listing_grid:
+    layer: label
+    path: data/active/labels/housing/listing_price/anjuke
+    source: anjuke_cross_section
+    primary_key: [city_key, grid_id]
+    coverage: {cities: 43, rows: 63997, temporal: cross_section}
+    status: complete_cross_section
+  causal_labels_production:
+    layer: causal_release
+    path: data/active/causal/releases/production
+    primary_key: [city_key, grid_id, event_type, treatment_order, estimator, outcome, event_time]
+    coverage: {cities: 44, openings: 3373, grid_units: 24259}
+    estimators: [match, gsc, mc]
+    status: production_release_with_gsc_fix
+  cell_inputs:
+    layer: model_input
+    path: data/active/cell_inputs
+    primary_key: [city_key, grid_id, treatment_order]
+    coverage: {cities: 44, cells: 29470, real_cells: 24009, fake_cells: 5461, stations: 3355}
+    status: complete
+  pretrain_inputs:
+    layer: model_input
+    path: data/active/pretrain_inputs
+    primary_key: [city_key, grid_id, pseudo_year]
+    coverage: {cities: 44}
+    status: complete
+  alphaearth_treated_grid:
+    keyed_by_previous_treatment_list: true  # join through data/active/causal/treatment_order_mapping.csv; 198 events need new extraction
+    layer: input_asset
+    path: data/active/alphaearth_grid
+    source_product: GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL
+    primary_key: [treatment_order]
+    spatial_support: fixed_grid_polygon
+    feature_timing: full_calendar_year_before_opening
+    role: context_only
+    coverage: {cities: 44, events: 5048, available_embeddings: 3297, unavailable_embeddings: 1751}
+    quality: {dimensions: 64, temporal_proxy: false, dry_run: false}
+    status: audited_with_explicit_historical_missingness
+  satellite_baseline_grid:
+    keyed_by_previous_treatment_list: true  # join through data/active/causal/treatment_order_mapping.csv; 198 events need new extraction
+    layer: input_asset
+    path: data/active/satellite_grid_images
+    sources: [gee_sentinel2_sr_harmonized, gee_landsat_collection2_tier1_level2]
+    primary_key: [treatment_order]
+    spatial_support: fixed_grid_polygon
+    feature_timing: full_calendar_year_before_opening
+    coverage: {cities: 44, events: 5048, available_images: 5048}
+    role: baseline_cache_reused_by_annual_sequences
+    quality: {reflectance_bands: 6, valid_mask_band: 7, observation_count_band: 8, audit_errors: 0}
+    status: audited_baseline_only
+  satellite_event_sequences:
+    keyed_by_previous_treatment_list: true  # join through data/active/causal/treatment_order_mapping.csv; 198 events need new extraction
+    layer: input_asset
+    path: data/active/satellite_event_sequences
+    sources: [gee_sentinel2_sr_harmonized, gee_landsat_collection2_tier1_level2]
+    primary_key: [treatment_order, target_year]
+    spatial_support: fixed_grid_polygon
+    event_times: [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3]
+    predictor_event_times: [-6, -5, -4, -3, -2, -1]
+    latest_complete_year: 2025
+    coverage: {cities: 44, events: 5048, expected_frames: 50480, ended_year_frames: 48470, available_frames: 48465, low_coverage_frames: 5, incomplete_year_frames: 2010}
+    state_coverage: {rows: 30288, available_frames: 30283, events_all_six_available: 5044}
+    quality: {per_frame_audit_errors: 0, all_geometries_match_frozen_grid: true, all_state_dates_pretreatment: true}
+    publisher: scripts/collection/download_satellite_event_sequences.py
+    audit: scripts/analysis/audit_satellite_grid_images.py --sequence
+    status: audited_annual_sequences_with_explicit_quality_and_future_masks
+  streetview_treated_grid:
+    keyed_by_previous_treatment_list: true  # join through data/active/causal/treatment_order_mapping.csv; 198 events need new extraction
+    layer: input_asset
+    storage: remote_server_project
+    server_project: /home/nas/lsr/MIT_summer
+    path: data/active/streetview_grid
+    server_path: /home/nas/lsr/MIT_summer/data/active/streetview_grid
+    source_archive: /home/nas/lsr/BaiduSvs_history/output
+    primary_key: [treatment_order, panoid]
+    spatial_support: unique_actual_pano_point_in_frozen_treated_grid_polygon
+    coordinate_source: sdata_ret_bd_xy_scaled_to_mc_then_bd09_gcj02_wgs84
+    capture_date_precision: month
+    feature_timing: capture_month_strictly_before_opening_month
+    role: state_only
+    coverage: {cities: 44, events: 5048, available_events: 3778, missing_events: 1270, selected_images: 7543, metadata_candidates: 2531781}
+    quality: {selected_decode_errors: 0, candidate_images_fully_verified: false, max_images_per_event: 2}
+    integration_table: event_coverage.parquet
+    publisher: scripts/analysis/publish_server_streetview_inputs.py
+    client_storage: earlier_beijing_pilot_only
+    status: server_project_pretreatment_assets_verified
+  streetview_postopening_archive:
+    keyed_by_previous_treatment_list: true  # join through data/active/causal/treatment_order_mapping.csv; 198 events need new extraction
+    layer: observation_archive
+    storage: remote_server_project
+    server_project: /home/nas/lsr/MIT_summer
+    path: data/active/streetview_grid
+    server_path: /home/nas/lsr/MIT_summer/data/active/streetview_grid
+    primary_key: [treatment_order, event_time, panoid]
+    event_times: [0, 1, 2, 3]
+    expected_event_years: 20192
+    verified_source_coverage: {available_events: 2914, available_event_years: 5489, selected_images: 10854}
+    available_by_event_time: {0: 504, 1: 1744, 2: 1688, 3: 1553}
+    max_images_per_event_year: 2
+    spatial_support: unique_actual_pano_point_in_frozen_treated_grid_polygon
+    capture_date_precision: month
+    temporal_rule: capture_month_strictly_after_opening_month
+    opening_month_relation: unknown_excluded_from_verified_post_selection
+    state_allowed: false
+    publisher: scripts/analysis/publish_server_streetview_post_archive.py
+    status: server_project_postopening_archive_verified

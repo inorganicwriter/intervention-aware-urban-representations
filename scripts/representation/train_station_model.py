@@ -26,7 +26,7 @@ import json
 import sys
 import time
 import zlib
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -62,18 +62,32 @@ def tau_index(outcome: str, k: int) -> int:
 
 
 def load(cells_dir: Path, inputs: list[str], shuffle_streetview: bool = False,
-         estimators: tuple[str, ...] = ESTIMATORS) -> tuple[pd.DataFrame, StationData, list[str]]:
+         estimators: tuple[str, ...] = ESTIMATORS,
+         target_mode: str = "yearly") -> tuple[pd.DataFrame, StationData, list[str]]:
     cells = pd.read_parquet(cells_dir / "cells.parquet")
     state = pd.read_parquet(cells_dir / "state.parquet").reindex(cells.index)
     treatment = pd.read_parquet(cells_dir / "treatment.parquet").reindex(cells.index)
     neighbours = pd.read_parquet(cells_dir / "neighbours.parquet").reindex(cells.index)
-    targets = pd.read_parquet(cells_dir / "targets.parquet").reindex(cells.index)
-    tcols = [c for c in targets if c.startswith("t:") and c.split(":")[1] in estimators]
-    parts = [c.split(":") for c in tcols]
-    se = np.full((len(cells), len(tcols)), np.nan, np.float32)
-    for j, (_, e, o, k) in enumerate(parts):
-        if e == "match" and f"se:{o}:{k}" in targets:
-            se[:, j] = targets[f"se:{o}:{k}"].to_numpy(np.float32)
+    if target_mode == "mean3":
+        y = cells[[f"y:{o}" for o in OUTCOMES]].to_numpy(np.float32)
+        se = np.full_like(y, np.nan, dtype=np.float32)
+        col_estimator = np.zeros(len(OUTCOMES), dtype=int)
+        col_outcome = np.arange(len(OUTCOMES), dtype=int)
+        col_tau = np.arange(len(OUTCOMES), dtype=int)
+        n_tau = len(OUTCOMES)
+    else:
+        targets = pd.read_parquet(cells_dir / "targets.parquet").reindex(cells.index)
+        tcols = [c for c in targets if c.startswith("t:") and c.split(":")[1] in estimators]
+        parts = [c.split(":") for c in tcols]
+        y = targets[tcols].to_numpy(np.float32)
+        se = np.full((len(cells), len(tcols)), np.nan, np.float32)
+        for j, (_, e, o, k) in enumerate(parts):
+            if e == "match" and f"se:{o}:{k}" in targets:
+                se[:, j] = targets[f"se:{o}:{k}"].to_numpy(np.float32)
+        col_estimator = np.array([ESTIMATORS.index(e) for _, e, _, _ in parts])
+        col_outcome = np.array([OUTCOMES.index(o) for _, _, o, _ in parts])
+        col_tau = np.array([tau_index(o, int(k)) for _, _, o, k in parts])
+        n_tau = len(OUTCOMES) * len(ALL_POST_YEARS)
     station = pd.factorize(cells["station_key"].where(~cells["is_fake"], cells.index.to_series()))[0]
     ae = sv = None
     if "alphaearth" in inputs:
@@ -87,13 +101,11 @@ def load(cells_dir: Path, inputs: list[str], shuffle_streetview: bool = False,
     data = StationData(
         s=state.to_numpy(np.float32),
         nb=np.stack([neighbours[cols].to_numpy(np.float32) for cols in NB_COLUMNS], axis=1),
-        t=treatment.to_numpy(np.float32), y=targets[tcols].to_numpy(np.float32), se=se,
+        t=treatment.to_numpy(np.float32), y=y, se=se,
         group=station.astype(np.int64), w=cells["weight"].to_numpy(np.float32),
         city=cells["city_key"].to_numpy(),
-        col_estimator=np.array([ESTIMATORS.index(e) for _, e, _, _ in parts]),
-        col_outcome=np.array([OUTCOMES.index(o) for _, _, o, _ in parts]),
-        col_tau=np.array([tau_index(o, int(k)) for _, _, o, k in parts]),
-        n_tau=len(OUTCOMES) * len(ALL_POST_YEARS), ae=ae, sv=sv)
+        col_estimator=col_estimator, col_outcome=col_outcome, col_tau=col_tau,
+        n_tau=n_tau, ae=ae, sv=sv)
     return cells, data, list(state.columns)
 
 
@@ -111,12 +123,18 @@ def load_pretrain(path: Path, state_columns: list[str], max_rows: int | None, se
 
 
 def summarize(result: dict, data: StationData, rows: np.ndarray,
-              opening_year: np.ndarray | None = None, last_data_year: int = 2024) -> tuple[np.ndarray, np.ndarray]:
+              opening_year: np.ndarray | None = None, last_data_year: int = 2024,
+              target_mode: str = "yearly") -> tuple[np.ndarray, np.ndarray]:
     """(label prediction, tau) per outcome, averaged over ex-ante observable post years 1-3.
 
     Uses only ``opening_year + k <= last_data_year`` (known before opening) rather
-    than test-set censoring/missingness patterns.
+    than test-set censoring/missingness patterns. Under ``mean3``, predictions are
+    already the 6-outcome post-1-3 mean targets.
     """
+    if target_mode == "mean3":
+        tau = result["tau"][rows].astype(np.float32)
+        label = (tau + result["bias"][rows]).astype(np.float32)
+        return label, tau
     label = np.zeros((rows.sum(), len(OUTCOMES)), np.float32)
     tau = np.zeros_like(label)
     match = ESTIMATORS.index("match")
@@ -157,6 +175,11 @@ def main(argv=None) -> int:
                         help="negative control: each station gets another station's street view")
     parser.add_argument("--estimators", nargs="*", default=list(ESTIMATORS),
                         help="label estimators used as targets (ablation: match only)")
+    parser.add_argument("--target-mode", default="yearly", choices=["yearly", "mean3"],
+                        help="yearly = multi-year t:* columns; mean3 = 6-outcome y:* means (same as MLP)")
+    parser.add_argument("--compact", action="store_true",
+                        help="compact StationModel: 1-layer d=64, neighbour summary token, residual_own, "
+                             "gated_context, single_head, MLP-matched regularization and equal fine-tune lr")
     parser.add_argument("--fake-weight", type=float, default=None,
                         help="weight of the pseudo-treated loss (ablation: 0 = no bias separation)")
     parser.add_argument("--ensemble", type=int, default=1)
@@ -169,16 +192,28 @@ def main(argv=None) -> int:
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} is not empty; choose a new output directory")
     out.mkdir(parents=True, exist_ok=True)
-    cfg = StationConfig(ensemble=args.ensemble, pretrain_mode=args.pretrain_mode)
+    if args.compact:
+        cfg = StationConfig(
+            d_model=64, n_heads=4, n_layers=1, z_dim=64,
+            dropout=0.1, weight_decay=1e-4, sv_dropout=0.2,
+            lr=3e-4, encoder_lr=3e-4,
+            nb_mode="summary", residual_own=True, gated_context=True,
+            single_head=True, fake_weight=0.0,
+            ensemble=args.ensemble, pretrain_mode=args.pretrain_mode,
+        )
+    else:
+        cfg = StationConfig(ensemble=args.ensemble, pretrain_mode=args.pretrain_mode)
     if args.max_epochs:
         cfg.max_epochs = args.max_epochs
     if args.pretrain_epochs is not None:
         cfg.pretrain_epochs = args.pretrain_epochs
     if args.fake_weight is not None:
         cfg.fake_weight = args.fake_weight
-    if "match" not in args.estimators:
+    if args.target_mode == "yearly" and "match" not in args.estimators:
         raise SystemExit("--estimators must include match (the label being predicted)")
-    cells, data, state_columns = load(cells_dir, args.inputs, args.shuffle_streetview, tuple(args.estimators))
+    cells, data, state_columns = load(cells_dir, args.inputs, args.shuffle_streetview,
+                                      tuple(args.estimators), target_mode=args.target_mode)
+    nbr_s_cols = tuple(i for i, c in enumerate(state_columns) if c.endswith(":nbr"))
     pre = (load_pretrain(ROOT / args.pretrain, state_columns, args.pretrain_max_rows, 0,
                          urban_only=args.pretrain_urban_only)
            if args.pretrain else None)
@@ -201,17 +236,21 @@ def main(argv=None) -> int:
                 if cfg.pretrain_mode == "masked":
                     train_data_rows = trainable & np.isfinite(folds) & ~test
                     pretrained = pretrain_masked_encoder(data, pre, pre_rows, train_data_rows,
-                                                         seed * 100 + f, cfg, args.device)
+                                                         seed * 100 + f, cfg, args.device,
+                                                         nbr_s_cols=nbr_s_cols)
                 elif pre is not None:
                     pretrained = pretrain_encoder(data, pre, pre_rows, seed * 100 + f, cfg, args.device)
             for arm in args.arms:
                 if arm == "real":
                     train, real = trainable & np.isfinite(folds) & ~test, ~fake
+                    arm_data = data
                 else:
                     train = trainable & fake & np.isfinite(folds) & ~test
-                    real = fake if cfg.fake_weight == 0 else (fake & half)
-                result = fit_station_model(data, train, real, seed * 100 + f, cfg, pretrained, args.device)
-                label, tau = summarize(result, data, test, opening_year=cells["opening_year"].to_numpy())
+                    real = fake if (cfg.single_head or cfg.fake_weight == 0) else (fake & half)
+                    arm_data = replace(data, sv=None) if cfg.single_head else data
+                result = fit_station_model(arm_data, train, real, seed * 100 + f, cfg, pretrained, args.device)
+                label, tau = summarize(result, arm_data, test, opening_year=cells["opening_year"].to_numpy(),
+                                       target_mode=args.target_mode)
                 ids = cells.index[test]
                 for o, outcome in enumerate(OUTCOMES):
                     base = {"unit_id": ids, "seed": seed, "fold": f, "train_on": arm, "outcome": outcome}

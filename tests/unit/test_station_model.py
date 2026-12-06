@@ -11,6 +11,7 @@ from urban_intervention.representation.station_model import (  # noqa: E402
     fit_station_model,
     pretrain_encoder,
     pretrain_masked_encoder,
+    summarize_neighbours,
 )
 
 SMALL = dict(d_model=16, n_heads=2, n_layers=1, z_dim=8, batch_size=64, patience=10, lr=3e-3)
@@ -80,3 +81,37 @@ def test_masked_pretrain_encoder_loads_into_fine_tuning():
     assert np.isfinite(pretrained["final_loss"])
     out = fit_station_model(data, np.ones(len(real), bool), real, 0, cfg, pretrained, device="cpu")
     assert np.isfinite(out["tau"]).all() and np.isfinite(out["bias"]).all()
+
+
+def test_summarize_neighbours_uses_only_finite_values():
+    nb = np.full((2, 8, 2), np.nan, dtype=np.float32)
+    nb[0, 0, :] = [2.0, 4.0]
+    nb[0, 1, :] = [4.0, 8.0]  # 2 valid neighbours -> mean [3, 6], std [1, 2]
+    nb[1, 0, :] = [5.0, 7.0]  # 1 valid neighbour -> mean [5, 7], std NaN
+    out = summarize_neighbours(nb)
+    assert out.shape == (2, 1, 4)
+    assert np.allclose(out[0, 0, :2], [3.0, 6.0])
+    assert np.allclose(out[0, 0, 2:], [1.0, 2.0])
+    assert np.allclose(out[1, 0, :2], [5.0, 7.0])
+    assert np.isnan(out[1, 0, 2:]).all()
+
+
+def test_compact_mode_with_masked_pretrain_and_single_head():
+    data, real, _, _ = _data(n_stations=20, n_fakes=40)
+    rng = np.random.default_rng(3)
+    pre = PretrainData(s=rng.normal(size=(200, 4)).astype(np.float32),
+                       nb=rng.normal(size=(200, 8, 3)).astype(np.float32),
+                       d=rng.normal(size=(200, 1)).astype(np.float32), city=np.array(["p"] * 200))
+    cfg = StationConfig(
+        **SMALL, max_epochs=2, pretrain_epochs=1, pretrain_batch=64,
+        pretrain_mode="masked", nb_mode="summary", residual_own=True,
+        gated_context=True, single_head=True, fake_weight=0.0, sv_dropout=0.2,
+    )
+    pretrained = pretrain_masked_encoder(
+        data, pre, np.ones(200, bool), np.ones(len(real), bool), 0, cfg,
+        device="cpu", nbr_s_cols=(0, 1),
+    )
+    assert np.isfinite(pretrained["final_loss"])
+    out = fit_station_model(data, real, real, 0, cfg, pretrained, device="cpu")
+    assert np.isfinite(out["tau"]).all() and np.isfinite(out["z"]).all()
+    assert np.allclose(out["bias"], 0.0)

@@ -143,23 +143,31 @@ def test_default_set_adds_alphaearth_probes_only_when_available():
 
 
 def test_retrieval_metrics_uses_explicit_fold_of_without_recomputing():
-    from urban_intervention.baselines.evaluate import retrieval_metrics
+    from urban_intervention.baselines.evaluate import retrieval_metrics, unit_folds
 
     rng = np.random.default_rng(0)
     cities = [f"c{i}" for i in range(6)]
+    counts = [30, 28, 26, 24, 22, 20]
     rows = []
-    for ci, c in enumerate(cities):
-        for j in range(15):
+    for ci, (c, cnt) in enumerate(zip(cities, counts, strict=True)):
+        for j in range(cnt):
             rows.append({"unit_id": f"{c}_{j}", "city_key": c, "is_fake": False, "trainable": True,
                          "row": j * 10, "col": 0, "weight": 1.0, "y": float(rng.normal())})
-    units = pd.DataFrame(rows).set_index("unit_id")
-    explicit = {0: {c: i % 3 for i, c in enumerate(cities)}}
+    full = pd.DataFrame(rows).set_index("unit_id")
+    # Skewed subset reverses city sizes so unit_folds(subset) would reassign cities.
+    keep_n = {"c0": 10, "c1": 12, "c2": 14, "c3": 16, "c4": 18, "c5": 20}
+    subset = pd.concat([full.loc[full["city_key"].eq(c)].head(keep_n[c]) for c in cities])
+    full_folds = unit_folds(full, 3, 0).groupby(full["city_key"]).first().to_dict()
+    sub_folds = unit_folds(subset, 3, 0).groupby(subset["city_key"]).first().to_dict()
+    assert full_folds != sub_folds
+
+    # Give each fold a distinct constant embedding so only matching fold_of produces finite retrieval.
     seen_folds = []
 
     def emb(seed, fold):
         seen_folds.append((seed, fold))
-        return pd.DataFrame({"z0": rng.normal(size=len(units))}, index=units.index)
+        return pd.DataFrame({"z0": rng.normal(size=len(subset))}, index=subset.index)
 
-    out = retrieval_metrics(emb, units, ["y"], n_folds=3, seeds=(0,), k=3, fold_of=explicit)
+    out = retrieval_metrics(emb, subset, ["y"], n_folds=3, seeds=(0,), k=3, fold_of={0: full_folds})
     assert not out.empty
     assert set(seen_folds) == {(0, 0), (0, 1), (0, 2)}

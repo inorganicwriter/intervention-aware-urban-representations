@@ -47,6 +47,7 @@ class StationConfig:
     z_dim: int = 64
     dropout: float = 0.1
     token_dropout: float = 0.15  # chance of hiding each optional token in training
+    sv_dropout: float | None = None  # optional override for street-view token dropout
     lr: float = 3e-4
     encoder_lr: float = 1e-4  # encoder learning rate when it was pretrained
     weight_decay: float = 1e-4
@@ -60,6 +61,13 @@ class StationConfig:
     pretrain_lr: float = 1e-3
     pretrain_batch: int = 2048
     pretrain_mode: str = "dynamics"  # "dynamics" (untreated change) or "masked" (t-2 spatial reconstruction)
+    nb_mode: str = "tokens"  # "tokens" (8 directional tokens) or "summary" (1 rotation-invariant mean+std token)
+    arch: str = "token"  # "token" (per-cell token Transformer) or "spatial" (MLP cell encoder + 3x3 cross-cell Transformer)
+    spatial_hidden: int = 256  # width of the MLP cell encoder and head under arch="spatial"
+    metric_weight: float = 0.0  # weight of cross-station response-similarity alignment loss on z
+    residual_own: bool = False  # residual skip from own state into z
+    gated_context: bool = False  # zero-init gated 3x3 station context + FiLM directly on z
+    single_head: bool = False  # predict labels directly via tau with plain station-weighted Huber loss
     ensemble: int = 1
 
 
@@ -81,6 +89,7 @@ class StationData:
     n_tau: int
     ae: np.ndarray | None = None  # (n, 64)
     sv: np.ndarray | None = None  # (n, dsv)
+    pos: np.ndarray | None = None  # (n,) 0..8 index of (d_row+1)*3 + (d_col+1) in the station's 3x3 grid
 
 
 @dataclass
@@ -106,14 +115,36 @@ def _apply(x: np.ndarray, mean, sd):
     return np.clip(np.where(finite, (x - mean) / sd, 0.0), -10, 10).astype(np.float32), finite
 
 
+def summarize_neighbours(nb: np.ndarray) -> np.ndarray:
+    """Collapse (n, 8, dn) neighbour histories into (n, 1, 2*dn) valid-only mean + std.
+
+    Statistics are computed strictly over finite neighbours (off-grid/missing
+    neighbours are never zero-filled). Cells with <2 valid neighbours leave std
+    as NaN so the missingness indicator marks it explicitly.
+    """
+    valid = np.isfinite(nb)
+    cnt = valid.sum(axis=1)  # (n, dn)
+    sum_v = np.where(valid, nb, 0.0).sum(axis=1)
+    mean = np.where(cnt >= 1, sum_v / np.maximum(cnt, 1), np.nan)
+    diff = np.where(valid, nb - np.nan_to_num(mean)[:, None, :], 0.0)
+    var = np.where(cnt >= 2, (diff ** 2).sum(axis=1) / np.maximum(cnt, 1), np.nan)
+    std = np.sqrt(np.where(np.isfinite(var), np.maximum(var, 0.0), np.nan))
+    return np.concatenate([mean, std], axis=1)[:, None, :].astype(np.float32)
+
+
+def _prepare_nb(nb: np.ndarray, cfg: StationConfig) -> np.ndarray:
+    return summarize_neighbours(nb) if cfg.nb_mode == "summary" else nb
+
+
 class Encoder(nn.Module):
     def __init__(self, ds: int, dn: int, cfg: StationConfig, d_ae: int = 0, d_sv: int = 0):
         super().__init__()
         d = cfg.d_model
+        n_nb = 1 if cfg.nb_mode == "summary" else N_NEIGHBOURS
         self.cls = nn.Parameter(torch.zeros(1, 1, d))
         self.own = nn.Sequential(nn.Linear(2 * ds, d), nn.GELU(), nn.Linear(d, d))
         self.nb = nn.Linear(2 * dn, d)
-        self.nb_pos = nn.Parameter(torch.randn(1, N_NEIGHBOURS, d) * 0.02)
+        self.nb_pos = nn.Parameter(torch.randn(1, n_nb, d) * 0.02)
         self.ae = nn.Linear(d_ae, d) if d_ae else None
         self.sv = nn.Sequential(nn.LayerNorm(d_sv), nn.Linear(d_sv, d)) if d_sv else None
         self.kind = nn.Parameter(torch.randn(1, 5, d) * 0.02)  # cls, own, nb, ae, sv
@@ -122,6 +153,7 @@ class Encoder(nn.Module):
         self.transformer = nn.TransformerEncoder(layer, cfg.n_layers, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(d)
         self.out = nn.Linear(d, cfg.z_dim)
+        self.own_skip = nn.Linear(2 * ds, cfg.z_dim) if cfg.residual_own else None
 
     def forward(self, s, nb, nb_on, ae=None, ae_on=None, sv=None, sv_on=None):
         n = s.shape[0]
@@ -135,7 +167,10 @@ class Encoder(nn.Module):
             tokens.append((self.sv(sv) + self.kind[:, 4]).unsqueeze(1))
             on.append(sv_on.unsqueeze(1))
         h = self.transformer(torch.cat(tokens, 1), src_key_padding_mask=~torch.cat(on, 1))
-        return self.out(self.norm(h[:, 0]))
+        z = self.out(self.norm(h[:, 0]))
+        if self.own_skip is not None:
+            z = z + self.own_skip(s)
+        return z
 
 
 def mlp(n_in: int, hidden: int, n_out: int, dropout: float) -> nn.Sequential:
@@ -143,38 +178,161 @@ def mlp(n_in: int, hidden: int, n_out: int, dropout: float) -> nn.Sequential:
                          nn.Linear(hidden, n_out))
 
 
+def mlp3(n_in: int, hidden: int, n_out: int, dropout: float) -> nn.Sequential:
+    """Three-layer MLP matching CellModel's capacity and regularization."""
+    return nn.Sequential(
+        nn.Linear(n_in, hidden), nn.LayerNorm(hidden), nn.GELU(), nn.Dropout(dropout),
+        nn.Linear(hidden, hidden), nn.GELU(), nn.Dropout(dropout),
+        nn.Linear(hidden, n_out),
+    )
+
+
+class SpatialStationModel(nn.Module):
+    """MLP cell encoder (256->256->64) + gated 1-layer 3x3 cross-cell Spatial Transformer.
+
+    At initialization (spatial_gate == 0), this reduces identically to CellModel
+    (MLP). During training, cells of the same station exchange state + AlphaEarth
+    + street-view context via position-aware 3x3 self-attention, while isolated
+    pseudo-treated cells (group size 1) gain no extra cross-cell capacity.
+    """
+
+    def __init__(self, ds: int, dt: int, n_cols: int, n_tau: int, cfg: StationConfig,
+                 d_ae: int = 0, d_sv: int = 0):
+        super().__init__()
+        self.n_cols = n_cols
+        self.single_head = True
+        sv_dim = 64
+        self.sv_proj = (nn.Sequential(nn.Linear(d_sv, sv_dim), nn.LayerNorm(sv_dim), nn.GELU())
+                        if d_sv else None)
+        n_enc = 2 * ds + (d_ae + 1 if d_ae else 0) + (sv_dim + 1 if d_sv else 0)
+        self.cell_encoder = mlp3(n_enc, cfg.spatial_hidden, cfg.z_dim, cfg.dropout)
+        self.pos_emb = nn.Embedding(9, cfg.z_dim)
+        self.spatial_attn = nn.TransformerEncoderLayer(
+            cfg.z_dim, cfg.n_heads, 2 * cfg.z_dim, cfg.dropout,
+            batch_first=True, norm_first=True, activation="gelu",
+        )
+        self.spatial_norm = nn.LayerNorm(cfg.z_dim)
+        self.spatial_gate = nn.Parameter(torch.zeros(1))
+        self.head = mlp3(cfg.z_dim + 2 * dt, cfg.spatial_hidden, n_tau, cfg.dropout)
+
+    def encode_cells(self, s, ae=None, ae_on=None, sv=None, sv_on=None):
+        parts = [s]
+        if ae is not None:
+            on = ae_on.unsqueeze(1).to(s.dtype)
+            parts += [ae * on, on]
+        if self.sv_proj is not None and sv is not None:
+            on = sv_on.unsqueeze(1).to(s.dtype)
+            parts += [self.sv_proj(sv) * on, on]
+        return self.cell_encoder(torch.cat(parts, dim=1))
+
+    def spatial_fuse(self, z_cell: torch.Tensor, group: torch.Tensor, pos: torch.Tensor) -> torch.Tensor:
+        """Apply position-aware 3x3 cross-cell self-attention within each station group."""
+        uniq, inv = torch.unique(group, return_inverse=True)
+        n_g = len(uniq)
+        counts = torch.bincount(inv, minlength=n_g)
+        max_len = int(counts.max().item())
+        if max_len <= 1:
+            return z_cell
+        # Sort by group so each station forms a contiguous slice; scatter into (n_g, max_len, z_dim).
+        order = torch.argsort(inv, stable=True)
+        inv_s = inv[order]
+        starts = torch.cumsum(counts, 0) - counts
+        slot = torch.arange(len(group), device=group.device) - starts[inv_s]
+        buf = torch.zeros((n_g, max_len, z_cell.shape[1]), device=z_cell.device, dtype=z_cell.dtype)
+        pad = torch.ones((n_g, max_len), device=z_cell.device, dtype=torch.bool)
+        tokens = z_cell[order] + self.pos_emb(pos[order].clamp(0, 8))
+        buf[inv_s, slot] = tokens
+        pad[inv_s, slot] = False
+        attended = self.spatial_norm(self.spatial_attn(buf, src_key_padding_mask=pad))
+        delta = torch.empty_like(z_cell)
+        delta[order] = attended[inv_s, slot]
+        return z_cell + torch.tanh(self.spatial_gate) * delta
+
+    def forward_batch(self, s, t, group, pos, ae=None, ae_on=None, sv=None, sv_on=None):
+        z_cell = self.encode_cells(s, ae, ae_on, sv, sv_on)
+        z = self.spatial_fuse(z_cell, group, pos)
+        tau = self.head(torch.cat([z, t], dim=1))
+        bias = torch.zeros((len(z), self.n_cols), device=z.device, dtype=z.dtype)
+        return tau, bias, z
+
+
+def response_alignment_loss(z: torch.Tensor, y: torch.Tensor, group: torch.Tensor,
+                            real: torch.Tensor) -> torch.Tensor:
+    """Align cross-station cosine similarity in z with standardized response vector similarity."""
+    mask = torch.isfinite(y)
+    keep = real & (mask.sum(dim=1) >= 2)
+    if int(keep.sum().item()) < 4:
+        return z.new_zeros(())
+    zk = z[keep]
+    yk = torch.nan_to_num(y[keep])
+    mk = mask[keep].to(z.dtype)
+    gk = group[keep]
+    zn = nn.functional.normalize(zk, dim=1, eps=1e-6)
+    sz = zn @ zn.T  # (m, m)
+    # Pairwise cosine similarity of y over shared finite outcomes.
+    shared = mk @ mk.T
+    num = (yk * mk) @ (yk * mk).T
+    yn2 = (yk ** 2) * mk
+    den = torch.sqrt((yn2 @ mk.T) * (mk @ yn2.T)).clamp(min=1e-6)
+    sy = (num / den).clamp(-1.0, 1.0)
+    pair = (gk[:, None] != gk[None, :]) & (shared >= 2.0)
+    pair = torch.triu(pair, diagonal=1)
+    if not pair.any():
+        return z.new_zeros(())
+    return nn.functional.mse_loss(sz[pair], sy[pair])
+
+
 class StationModel(nn.Module):
     def __init__(self, ds, dn, dt, n_cols, n_tau, n_estimators, n_outcomes, cfg: StationConfig,
                  d_ae=0, d_sv=0):
         super().__init__()
         self.encoder = Encoder(ds, dn, cfg, d_ae, d_sv)
+        self.gated_context = cfg.gated_context
+        self.single_head = cfg.single_head
+        self.n_cols = n_cols
         z, h = cfg.z_dim, cfg.d_model
-        self.bias_head = mlp(z, h, n_cols, cfg.dropout)
-        self.hidden = nn.Sequential(nn.Linear(z, h), nn.GELU())
-        self.film = nn.Linear(2 * dt, 4 * h)
-        self.response = mlp(2 * h, h, n_tau, cfg.dropout)
+        self.bias_head = None if cfg.single_head else mlp(z, h, n_cols, cfg.dropout)
+        if cfg.gated_context:
+            self.context_gate = nn.Parameter(torch.zeros(1))
+            self.film = nn.Linear(2 * dt, 2 * z)
+            self.response = mlp(z, h, n_tau, cfg.dropout)
+        else:
+            self.hidden = nn.Sequential(nn.Linear(z, h), nn.GELU())
+            self.film = nn.Linear(2 * dt, 4 * h)
+            self.response = mlp(2 * h, h, n_tau, cfg.dropout)
         self.log_var = nn.Parameter(torch.zeros(n_estimators, n_outcomes))
 
     def heads(self, z, z_bias, t, group):
         """Response (outcome x year) and bias (per target column) for a batch of cells."""
-        h = self.hidden(z)
         uniq, inverse = torch.unique(group, return_inverse=True)
-        total = torch.zeros(len(uniq), h.shape[1], device=h.device).index_add_(0, inverse, h)
-        count = torch.zeros(len(uniq), device=h.device).index_add_(0, inverse, torch.ones_like(group, dtype=h.dtype))
-        context = (total / count.unsqueeze(1))[inverse]
-        gamma, beta = self.film(t).chunk(2, dim=1)
-        u = torch.cat([h, context], 1) * (1 + gamma) + beta
-        return self.response(u), self.bias_head(z_bias)
+        count = torch.zeros(len(uniq), device=z.device).index_add_(0, inverse, torch.ones_like(group, dtype=z.dtype))
+        if self.gated_context:
+            total = torch.zeros(len(uniq), z.shape[1], device=z.device).index_add_(0, inverse, z)
+            context = (total / count.unsqueeze(1))[inverse]
+            z_eff = z + torch.tanh(self.context_gate) * context
+            gamma, beta = self.film(t).chunk(2, dim=1)
+            u = z_eff * (1 + gamma) + beta
+        else:
+            h = self.hidden(z)
+            total = torch.zeros(len(uniq), h.shape[1], device=h.device).index_add_(0, inverse, h)
+            context = (total / count.unsqueeze(1))[inverse]
+            gamma, beta = self.film(t).chunk(2, dim=1)
+            u = torch.cat([h, context], 1) * (1 + gamma) + beta
+        bias = (torch.zeros((len(z), self.n_cols), device=z.device, dtype=z.dtype)
+                if self.bias_head is None else self.bias_head(z_bias))
+        return self.response(u), bias
 
 
 class _Tensors:
     """Device copies of the standardized inputs."""
 
-    def __init__(self, data: StationData, fit_rows: np.ndarray, device: str, stats: dict | None = None):
+    def __init__(self, data: StationData, fit_rows: np.ndarray, device: str, cfg: StationConfig,
+                 stats: dict | None = None):
+        nb_raw = _prepare_nb(data.nb, cfg)
         if stats is None:
-            stats = {"s": _standardize(data.s, fit_rows)[2], "nb": _standardize(data.nb, fit_rows)[2]}
+            stats = {"s": _standardize(data.s, fit_rows)[2], "nb": _standardize(nb_raw, fit_rows)[2]}
         s, s_ok = _apply(data.s, *stats["s"])
-        nb, nb_ok = _apply(data.nb, *stats["nb"])
+        nb, nb_ok = _apply(nb_raw, *stats["nb"])
         t, t_ok, _ = _standardize(data.t, fit_rows)
         tt = lambda a: torch.tensor(a, device=device)  # noqa: E731
         self.s = tt(np.concatenate([s, (~s_ok).astype(np.float32)], 1))
@@ -197,11 +355,12 @@ def _token_dropout(on: torch.Tensor, p: float, train: bool) -> torch.Tensor:
 
 def _encode(model, x: _Tensors, b, cfg, train, with_sv=True):
     p = cfg.token_dropout
+    p_sv = cfg.sv_dropout if cfg.sv_dropout is not None else p
     nb_on = _token_dropout(x.nb_on[b], p, train)
     ae_on = _token_dropout(x.ae_on[b], p, train) if x.ae is not None else None
     sv_on = None
     if x.sv is not None:
-        sv_on = _token_dropout(x.sv_on[b], p, train) if with_sv else torch.zeros_like(x.sv_on[b])
+        sv_on = _token_dropout(x.sv_on[b], p_sv, train) if with_sv else torch.zeros_like(x.sv_on[b])
     return model.encoder(x.s[b], x.nb[b], nb_on, x.ae[b] if x.ae is not None else None, ae_on,
                          x.sv[b] if x.sv is not None else None, sv_on)
 
@@ -235,16 +394,17 @@ def pretrain_encoder(data: StationData, pre: PretrainData, rows: np.ndarray, see
     """
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
-    stats = {"s": _standardize(pre.s, rows)[2], "nb": _standardize(pre.nb, rows)[2]}
+    pre_nb = _prepare_nb(pre.nb, cfg)
+    stats = {"s": _standardize(pre.s, rows)[2], "nb": _standardize(pre_nb, rows)[2]}
     s, s_ok = _apply(pre.s[rows], *stats["s"])
-    nb, nb_ok = _apply(pre.nb[rows], *stats["nb"])
+    nb, nb_ok = _apply(pre_nb[rows], *stats["nb"])
     d = pre.d[rows]
     d_mean, d_sd = np.nanmean(d, 0), np.nanstd(d, 0) + 1e-6
     S = torch.tensor(np.concatenate([s, (~s_ok).astype(np.float32)], 1), device=device)
     NB = torch.tensor(np.concatenate([nb, (~nb_ok).astype(np.float32)], 2), device=device)
     NB_ON = torch.tensor(nb_ok.any(axis=2), device=device)
     D = torch.tensor(((d - d_mean) / d_sd).astype(np.float32), device=device)
-    encoder = Encoder(pre.s.shape[1], pre.nb.shape[2], cfg,
+    encoder = Encoder(pre.s.shape[1], pre_nb.shape[2], cfg,
                       data.ae.shape[1] if data.ae is not None else 0,
                       data.sv.shape[1] if data.sv is not None else 0).to(device)
     head = mlp(cfg.z_dim, cfg.d_model, D.shape[1], cfg.dropout).to(device)
@@ -280,20 +440,23 @@ def pretrain_masked_encoder(
     seed: int,
     cfg: StationConfig,
     device: str = "cuda",
+    nbr_s_cols: tuple[int, ...] = (),
 ) -> dict:
     """Self-supervised t-2 spatial-structure masked reconstruction on urban controls + training cells.
 
-    Masks 50% of available neighbour tokens and 30% of self-state features, then
-    reconstructs them from z. Never touches post-opening changes or held-out cities,
-    so it learns urban morphology without injecting natural-growth (placebo) trends.
+    Masks neighbour tokens/summary and 30% of self-state features, then
+    reconstructs them from z. When neighbour tokens are masked, any ``*:nbr``
+    columns in ``s`` (``nbr_s_cols``) are also masked so the encoder cannot
+    trivially copy neighbour means from ``s``. Never touches post-opening
+    changes or held-out cities.
     """
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
     s_parts = [data.s[train_data_rows]]
-    nb_parts = [data.nb[train_data_rows]]
+    nb_parts = [_prepare_nb(data.nb[train_data_rows], cfg)]
     if pre is not None and pre_rows is not None and pre_rows.any():
         s_parts.append(pre.s[pre_rows])
-        nb_parts.append(pre.nb[pre_rows])
+        nb_parts.append(_prepare_nb(pre.nb[pre_rows], cfg))
     s_all = np.concatenate(s_parts, axis=0)
     nb_all = np.concatenate(nb_parts, axis=0)
     all_idx = np.ones(len(s_all), dtype=bool)
@@ -306,13 +469,14 @@ def pretrain_masked_encoder(
     NB_VAL = torch.tensor(nb_std, device=device)
     NB_OK = torch.tensor(nb_ok, device=device)
     NB_ON = torch.tensor(nb_ok.any(axis=2), device=device)
+    nbr_idx = torch.tensor(list(nbr_s_cols), dtype=torch.long, device=device) if nbr_s_cols else None
 
-    ds, dn = s_all.shape[1], nb_all.shape[2]
+    ds, n_nb, dn = s_all.shape[1], nb_all.shape[1], nb_all.shape[2]
     encoder = Encoder(ds, dn, cfg,
                       data.ae.shape[1] if data.ae is not None else 0,
                       data.sv.shape[1] if data.sv is not None else 0).to(device)
     head_s = mlp(cfg.z_dim, cfg.d_model, ds, cfg.dropout).to(device)
-    head_nb = mlp(cfg.z_dim, cfg.d_model, N_NEIGHBOURS * dn, cfg.dropout).to(device)
+    head_nb = mlp(cfg.z_dim, cfg.d_model, n_nb * dn, cfg.dropout).to(device)
     params = list(encoder.parameters()) + list(head_s.parameters()) + list(head_nb.parameters())
     opt = torch.optim.AdamW(params, lr=cfg.pretrain_lr, weight_decay=cfg.weight_decay)
     steps = cfg.pretrain_epochs * int(np.ceil(len(S_VAL) / cfg.pretrain_batch))
@@ -329,13 +493,17 @@ def pretrain_masked_encoder(
             nbv, nbok, nbon = NB_VAL[b], NB_OK[b], NB_ON[b]
             mask_s = sok & (torch.rand(sv.shape, device=device) < 0.30)
             mask_nb_tok = nbon & (torch.rand(nbon.shape, device=device) < 0.50)
-            s_in = torch.cat([sv.masked_fill(mask_s, 0.0), (~sok | mask_s).to(sv.dtype)], dim=1)
+            hide_s = mask_s.clone()
+            if nbr_idx is not None and len(nbr_idx) > 0:
+                any_nb_masked = mask_nb_tok.any(dim=1, keepdim=True)
+                hide_s[:, nbr_idx] = hide_s[:, nbr_idx] | any_nb_masked
+            s_in = torch.cat([sv.masked_fill(hide_s, 0.0), (~sok | hide_s).to(sv.dtype)], dim=1)
             nb_in = torch.cat([nbv.masked_fill(mask_nb_tok.unsqueeze(-1), 0.0),
                                (~nbok | mask_nb_tok.unsqueeze(-1)).to(nbv.dtype)], dim=2)
             z = encoder(s_in, nb_in, nbon & ~mask_nb_tok)
             loss_s = (nn.functional.huber_loss(head_s(z), sv, delta=cfg.huber_delta, reduction="none") * mask_s).sum()
             loss_s = loss_s / mask_s.sum().clamp(min=1)
-            pred_nb = head_nb(z).view(-1, N_NEIGHBOURS, dn)
+            pred_nb = head_nb(z).view(-1, n_nb, dn)
             nb_loss_mask = nbok & mask_nb_tok.unsqueeze(-1)
             loss_nb = (nn.functional.huber_loss(pred_nb, nbv, delta=cfg.huber_delta, reduction="none") * nb_loss_mask).sum()
             loss_nb = loss_nb / nb_loss_mask.sum().clamp(min=1)
@@ -370,51 +538,92 @@ def fit_station_model(data: StationData, train: np.ndarray, real: np.ndarray, se
     valid = train & np.isin(data.city, valid_cities)
     fit_rows = train & ~valid
 
-    x = _Tensors(data, fit_rows, device, pretrained["stats"] if pretrained else None)
-    # One scale per outcome: the sd of the fitted real labels (estimators share tau).
+    x = _Tensors(data, fit_rows, device, cfg, pretrained["stats"] if pretrained else None)
+    # One scale per outcome: the sd (and mean when single_head) of the fitted real labels.
     n_out = int(data.col_outcome.max()) + 1
+    mean = np.zeros(data.y.shape[1], np.float32)
     scale = np.ones(data.y.shape[1], np.float32)
     for o in range(n_out):
         cols = data.col_outcome == o
-        sd = np.nanstd(data.y[np.ix_(fit_rows & real, cols)])
+        vals = data.y[np.ix_(fit_rows & real, cols)]
+        if cfg.single_head or cfg.arch == "spatial":
+            mu = np.nanmean(vals)
+            mean[cols] = mu if np.isfinite(mu) else 0.0
+        sd = np.nanstd(vals)
         scale[cols] = sd if np.isfinite(sd) and sd > 1e-9 else 1.0
+    tau_mean = np.zeros(data.n_tau, np.float32)
     tau_scale = np.ones(data.n_tau, np.float32)
+    tau_mean[data.col_tau] = mean
     tau_scale[data.col_tau] = scale
-    Y = torch.tensor((data.y / scale).astype(np.float32), device=device)
+    Y = torch.tensor(((data.y - mean) / scale).astype(np.float32), device=device)
     SE2 = torch.tensor(np.nan_to_num(data.se / scale) ** 2, device=device, dtype=torch.float32)
     W = torch.tensor(data.w.astype(np.float32), device=device)
     REAL = torch.tensor(real, device=device)
     GROUP = torch.tensor(data.group, device=device)
+    POS = torch.tensor(data.pos if data.pos is not None else np.full(len(data.group), 4, np.int64),
+                       device=device, dtype=torch.long)
     COL_TAU = torch.tensor(data.col_tau, device=device)
     COL_E = torch.tensor(data.col_estimator, device=device)
     COL_O = torch.tensor(data.col_outcome, device=device)
 
-    model = StationModel(x.s.shape[1] // 2, x.nb.shape[2] // 2, x.t.shape[1] // 2, data.y.shape[1],
-                         data.n_tau, int(data.col_estimator.max()) + 1, n_out, cfg,
-                         x.ae.shape[1] if x.ae is not None else 0,
-                         x.sv.shape[1] if x.sv is not None else 0).to(device)
-    if pretrained:
-        model.encoder.load_state_dict(pretrained["encoder"])
-    # Pretraining only trains the tabular/neighbour backbone; newly added ae/sv projections use full lr.
-    unpretrained = ("encoder.ae.", "encoder.sv.")
-    encoder_params = [p for n, p in model.named_parameters()
-                      if n.startswith("encoder.") and not n.startswith(unpretrained)]
-    other = [p for n, p in model.named_parameters()
-             if not n.startswith("encoder.") or n.startswith(unpretrained)]
-    opt = torch.optim.AdamW([{"params": encoder_params, "lr": cfg.encoder_lr if pretrained else cfg.lr},
-                             {"params": other, "lr": cfg.lr}], weight_decay=cfg.weight_decay)
+    if cfg.arch == "spatial":
+        model = SpatialStationModel(
+            x.s.shape[1] // 2, x.t.shape[1] // 2, data.y.shape[1], data.n_tau, cfg,
+            x.ae.shape[1] if x.ae is not None else 0,
+            x.sv.shape[1] if x.sv is not None else 0,
+        ).to(device)
+        opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
 
-    def forward(b, train_mode):
-        z = _encode(model, x, b, cfg, train_mode, with_sv=True)
-        z_bias = _encode(model, x, b, cfg, train_mode, with_sv=False) if x.sv is not None else z
-        tau, bias = model.heads(z, z_bias, x.t[b], GROUP[b])
-        return tau, bias, z
+        def forward(b, train_mode):
+            p_sv = cfg.sv_dropout if cfg.sv_dropout is not None else cfg.token_dropout
+            ae_on = x.ae_on[b] if x.ae is not None else None
+            sv_on = _token_dropout(x.sv_on[b], p_sv, train_mode) if x.sv is not None else None
+            return model.forward_batch(
+                x.s[b], x.t[b], GROUP[b], POS[b],
+                x.ae[b] if x.ae is not None else None, ae_on,
+                x.sv[b] if x.sv is not None else None, sv_on,
+            )
+    else:
+        model = StationModel(x.s.shape[1] // 2, x.nb.shape[2] // 2, x.t.shape[1] // 2, data.y.shape[1],
+                             data.n_tau, int(data.col_estimator.max()) + 1, n_out, cfg,
+                             x.ae.shape[1] if x.ae is not None else 0,
+                             x.sv.shape[1] if x.sv is not None else 0).to(device)
+        if pretrained:
+            own = model.encoder.state_dict()
+            matched = {k: v for k, v in pretrained["encoder"].items() if k in own and v.shape == own[k].shape}
+            missing, _ = model.encoder.load_state_dict(matched, strict=False)
+            bad = [k for k in missing if not k.startswith(("ae.", "sv."))]
+            if bad:
+                raise RuntimeError(f"Pretrained encoder missing backbone keys: {bad}")
+        # Pretraining only trains the tabular/neighbour backbone; newly added ae/sv projections use full lr.
+        unpretrained = ("encoder.ae.", "encoder.sv.")
+        encoder_params = [p for n, p in model.named_parameters()
+                          if n.startswith("encoder.") and not n.startswith(unpretrained)]
+        other = [p for n, p in model.named_parameters()
+                 if not n.startswith("encoder.") or n.startswith(unpretrained)]
+        opt = torch.optim.AdamW([{"params": encoder_params, "lr": cfg.encoder_lr if pretrained else cfg.lr},
+                                 {"params": other, "lr": cfg.lr}], weight_decay=cfg.weight_decay)
+
+        def forward(b, train_mode):
+            z = _encode(model, x, b, cfg, train_mode, with_sv=True)
+            z_bias = z if (cfg.single_head or x.sv is None) else _encode(model, x, b, cfg, train_mode, with_sv=False)
+            tau, bias = model.heads(z, z_bias, x.t[b], GROUP[b])
+            return tau, bias, z
 
     def loss_of(b, train_mode):
-        tau, bias, _ = forward(b, train_mode)
-        pred = bias + tau[:, COL_TAU] * REAL[b].unsqueeze(1)
+        tau, bias, z = forward(b, train_mode)
         y = Y[b]
         mask = torch.isfinite(y)
+        if cfg.single_head or cfg.arch == "spatial":
+            pred = tau[:, COL_TAU]
+            err = nn.functional.huber_loss(pred, torch.nan_to_num(y), delta=cfg.huber_delta, reduction="none")
+            per_row = (err * mask).sum(1) / mask.sum(1).clamp(min=1)
+            w = W[b] * (mask.any(1)) * REAL[b]
+            total = (per_row * w).sum() / w.sum().clamp(min=1e-9)
+            if cfg.metric_weight > 0:
+                total = total + cfg.metric_weight * response_alignment_loss(z, y, GROUP[b], REAL[b])
+            return total
+        pred = bias + tau[:, COL_TAU] * REAL[b].unsqueeze(1)
         var = torch.exp(model.log_var.clamp(min=cfg.min_log_var))[COL_E, COL_O] + SE2[b]
         err = nn.functional.huber_loss(pred, torch.nan_to_num(y), delta=cfg.huber_delta, reduction="none")
         elem = (err / var + 0.5 * torch.log(var)) * mask
@@ -460,5 +669,5 @@ def fit_station_model(data: StationData, train: np.ndarray, real: np.ndarray, se
     order = np.concatenate(order)
     inv = np.empty_like(order)
     inv[order] = np.arange(len(order))
-    return {"tau": np.vstack(taus)[inv] * tau_scale, "bias": np.vstack(biases)[inv] * scale,
+    return {"tau": np.vstack(taus)[inv] * tau_scale + tau_mean, "bias": np.vstack(biases)[inv] * scale,
             "z": np.vstack(zs)[inv]}

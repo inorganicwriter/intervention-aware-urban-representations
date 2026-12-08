@@ -242,33 +242,22 @@ def data_detail_benchmarks() -> dict:
         sub = df[(df["baseline"] == baseline) & (df["sample"] == sample) & (df["metric"] == metric)]
         return float(sub["real_mean"].mean()), float(sub["placebo_mean"].mean()), float(sub["excess_over_placebo"].mean())
 
-    # Point prediction & uplift comparison
+    # Point prediction & uplift comparison (only models with a real placebo arm in excess panels)
     models_spec = [
         ("kNN\n[S]", st, "knn[state]", MUTED),
         ("Ridge\n[S+T]", st, "ridge[state+treatment]", YELLOW),
         ("X-Learner\n[S+T]", st, "x_learner[state+treatment]", AQUA),
-        ("LightGBM\n[S+T+AE+SV]", sv, "lightgbm[state+treatment+alphaearth+streetview]", ORANGE),
+        ("LightGBM\n[+AE+SV]", sv, "lightgbm[state+treatment+alphaearth+streetview]", ORANGE),
         ("MLP\n[S+T+AE]", sv, "model[S+T+AE]", "#6fa8e8"),
-        ("Ours\n[+SV]", sv, "model[S+T+AE+SV]", BLUE),
-        ("Ours\n[+SV+Sat]", sat, "mlp[state_ae_sv_sat]", "#154c94"),
-        ("Station\n[3x3]", sp, "station[spatial_base]", MAGENTA),
+        ("Ours\n[+AE+SV]", sv, "model[S+T+AE+SV]", BLUE),
+        ("Station\n[3×3]", sp, "station[spatial_base]", MAGENTA),
     ]
     bench = []
-    # Shared placebo floor for mlp_sat (inherits state+ae placebo arm)
-    mlp_main_pl = _agg(sv, "model[S+T+AE+SV]", "main", "pearson")[1]
-    mlp_ext_pl = _agg(sv, "model[S+T+AE+SV]", "extrapolation", "pearson")[1]
-    mlp_up_pl = _agg(sv, "model[S+T+AE+SV]", "main", "uplift_centre")[1]
-    mlp_fr_pl = _agg(sv, "model[S+T+AE+SV]", "main", "uplift_free")[1]
     for label, df, bname, color in models_spec:
         mr, mp, me = _agg(df, bname, "main", "pearson")
         er, ep, ee = _agg(df, bname, "extrapolation", "pearson")
         ur, up, ue = _agg(df, bname, "main", "uplift_centre")
         fr, fp, fe = _agg(df, bname, "main", "uplift_free")
-        if np.isnan(mp):
-            mp, me = mlp_main_pl, mr - mlp_main_pl
-            ep, ee = mlp_ext_pl, er - mlp_ext_pl
-            up, ue = mlp_up_pl, ur - mlp_up_pl
-            fp, fe = mlp_fr_pl, fr - mlp_fr_pl
         bench.append({
             "label": label, "color": color,
             "main_real": mr, "main_placebo": mp, "main_excess": me,
@@ -527,7 +516,7 @@ def fig3_detail() -> None:
 
     # Panel B: Targeting uplift (label-based & label-free excess)
     ax = fig.add_axes([0.695, 0.585, 0.285, 0.30])
-    sel_b = bench.iloc[[1, 2, 3, 5, 6, 7]].reset_index(drop=True)
+    sel_b = bench.iloc[[1, 2, 3, 4, 5, 6]].reset_index(drop=True)
     y = np.arange(len(sel_b))[::-1]
     h = 0.35
     ax.barh(y + h / 2, sel_b["uplift_c_excess"], h, color=BLUE, label="Label-based (centre)")
@@ -535,7 +524,7 @@ def fig3_detail() -> None:
     for yi, (uc, uf) in zip(y, zip(sel_b["uplift_c_excess"], sel_b["uplift_f_excess"], strict=True)):
         ax.text(uc + 0.01, yi + h / 2, f"{uc:.2f}", va="center", fontsize=5.3, color=INK2)
         ax.text(uf + 0.01, yi - h / 2, f"{uf:.2f}", va="center", fontsize=5.3, color=INK2)
-    short_b = ["Ridge [S+T]", "X-Learner", "LightGBM", "Ours [+SV]", "Ours [+Sat]", "Station [3×3]"]
+    short_b = ["Ridge [S+T]", "X-Learner", "LightGBM", "MLP [S+T+AE]", "Ours [+AE+SV]", "Station [3×3]"]
     ax.set_yticks(y, short_b, fontsize=5.6)
     ax.tick_params(axis="y", length=0)
     ax.grid(axis="x"), ax.grid(axis="y", visible=False)

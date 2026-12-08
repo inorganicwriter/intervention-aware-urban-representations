@@ -131,10 +131,13 @@ def predict_unseen_city(
     scenario_year: int = 2022,
     radius_km: float = 28.0,
     ensemble: int = 5,
+    seeds: tuple[int, ...] = (0, 1, 2),
     device: str = "cpu",
+    force: bool = False,
 ) -> pd.DataFrame:
+    """State-only CellModel (S -> z, [z, T] -> y) trained on the 43 other cities across multiple seeds."""
     cache = out_dir / f"{city}_prospective_{scenario_year}.parquet"
-    if cache.exists():
+    if cache.exists() and not force:
         return pd.read_parquet(cache)
     cells = pd.read_parquet(cells_dir / "cells.parquet")
     state_tr = pd.read_parquet(cells_dir / "state.parquet").reindex(cells.index)
@@ -158,17 +161,85 @@ def predict_unseen_city(
     train_mask = np.concatenate([trainable, np.zeros(len(meta), dtype=bool)])
 
     cfg = Config(ensemble=ensemble)
-    pred, _ = fit_predict(s_all, t_all, y_all, w_all, c_all, train_mask, seed=0, cfg=cfg, device=device)
-    pred_city = pred[n_tr:]
+    preds = []
+    for s in seeds:
+        pred, _ = fit_predict(s_all, t_all, y_all, w_all, c_all, train_mask, seed=int(s), cfg=cfg, device=device)
+        preds.append(pred[n_tr:])
+    pred_city = np.mean(preds, axis=0)
     for j, o in enumerate(OUTCOMES):
         meta[f"pred:{o}"] = pred_city[:, j]
     meta.to_parquet(cache)
-    print(f"{city}: predicted {len(meta)} grids -> {cache}", flush=True)
+    print(f"{city}: predicted {len(meta)} grids ({len(seeds)} seeds x {ensemble} ens) -> {cache}", flush=True)
     return meta
 
 
+def validate_prospective_maps(
+    maps: dict[str, pd.DataFrame],
+    cells_dir: Path,
+    out_dir: Path,
+    scenario_year: int = 2022,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> pd.DataFrame:
+    """Out-of-sample check of prospective maps against actual >=scenario_year centre openings with bootstrap CIs."""
+    cells = pd.read_parquet(cells_dir / "cells.parquet")
+    rng = np.random.default_rng(seed)
+    rows = []
+    for city, df in maps.items():
+        m = df.copy()
+        if "grid_id" in m.columns:
+            m = m.set_index("grid_id")
+        m["pred_mean"] = m[[f"pred:{o}" for o in OUTCOMES]].mean(axis=1)
+        sub = cells[(cells["city_key"] == city) & (~cells["is_fake"])
+                    & (cells["role"] == "centre") & (cells["opening_year"] >= scenario_year)]
+        sub = sub[sub["grid_id"].isin(m.index)]
+        obs_act = sub["y:activity_log"].to_numpy(float)
+        prd_act = m.loc[sub["grid_id"], "pred:activity_log"].to_numpy(float)
+        obs_m = sub[[f"y:{o}" for o in OUTCOMES]].mean(axis=1).to_numpy(float)
+        prd_m = m.loc[sub["grid_id"], "pred_mean"].to_numpy(float)
+        ok = np.isfinite(obs_act) & np.isfinite(prd_act) & np.isfinite(obs_m) & np.isfinite(prd_m)
+        n = int(ok.sum())
+        oa, pa, om, pm = obs_act[ok], prd_act[ok], obs_m[ok], prd_m[ok]
+        r_act = float(np.corrcoef(oa, pa)[0, 1]) if n >= 3 else np.nan
+        r_m = float(np.corrcoef(om, pm)[0, 1]) if n >= 3 else np.nan
+        med = float(np.median(pm)) if n >= 2 else np.nan
+        top_h = float(om[pm >= med].mean()) if n >= 2 else np.nan
+        bot_h = float(om[pm < med].mean()) if (n >= 2 and (pm < med).any()) else np.nan
+        diff_h = top_h - bot_h if np.isfinite(top_h) and np.isfinite(bot_h) else np.nan
+        ra_bt, rm_bt, dh_bt = [], [], []
+        if n >= 3:
+            for _ in range(n_boot):
+                idx = rng.integers(0, n, size=n)
+                if np.std(oa[idx]) > 1e-12 and np.std(pa[idx]) > 1e-12:
+                    ra_bt.append(np.corrcoef(oa[idx], pa[idx])[0, 1])
+                if np.std(om[idx]) > 1e-12 and np.std(pm[idx]) > 1e-12:
+                    rm_bt.append(np.corrcoef(om[idx], pm[idx])[0, 1])
+                md = np.median(pm[idx])
+                if (pm[idx] >= md).any() and (pm[idx] < md).any():
+                    dh_bt.append(om[idx][pm[idx] >= md].mean() - om[idx][pm[idx] < md].mean())
+        r_dist = float(np.corrcoef(m["pred:activity_log"], m["dist_main_km"])[0, 1])
+        rows.append({
+            "city_key": city, "n_grids": len(m), "n_openings": n,
+            "r_act": r_act,
+            "r_act_ci_lo": float(np.quantile(ra_bt, 0.025)) if ra_bt else np.nan,
+            "r_act_ci_hi": float(np.quantile(ra_bt, 0.975)) if ra_bt else np.nan,
+            "r_6mean": r_m,
+            "r_6mean_ci_lo": float(np.quantile(rm_bt, 0.025)) if rm_bt else np.nan,
+            "r_6mean_ci_hi": float(np.quantile(rm_bt, 0.975)) if rm_bt else np.nan,
+            "top_half": top_h, "bot_half": bot_h, "half_diff": diff_h,
+            "half_diff_ci_lo": float(np.quantile(dh_bt, 0.025)) if dh_bt else np.nan,
+            "half_diff_ci_hi": float(np.quantile(dh_bt, 0.975)) if dh_bt else np.nan,
+            "r_pred_dist": r_dist,
+        })
+    res = pd.DataFrame(rows)
+    res.to_csv(out_dir / "prospective_validation.csv", index=False)
+    print("\n=== PROSPECTIVE VALIDATION ===")
+    print(res.round(3).to_string(index=False), flush=True)
+    return res
+
+
 def pick_case_stations(cells_dir: Path, stations_all: pd.DataFrame) -> pd.DataFrame:
-    """Pick 4 real held-out centre stations from mlp[state_ae_sv] OOF (2 high, 2 low response)."""
+    """Blindly select 4 held-out centre stations by predicted response quantiles (95th & 5th pct)."""
     cells = pd.read_parquet(cells_dir / "cells.parquet")
     oof = pd.read_parquet(ROOT / "outputs/representation/cell_model/state_ae_sv_e5/oof.parquet")
     pred = oof.loc[oof["train_on"].eq("real")].groupby(["unit_id", "outcome"])["prediction"].mean().unstack()
@@ -185,11 +256,18 @@ def pick_case_stations(cells_dir: Path, stations_all: pd.DataFrame) -> pd.DataFr
     centres["obs_mean"] = centres[obs_cols].mean(axis=1)
     centres["pred_mean"] = centres[OUTCOMES].mean(axis=1)
     centres["err"] = np.abs(centres["obs_mean"] - centres["pred_mean"])
-    # Pick well-predicted representative stations from our showcase cities (2 high, 2 low)
-    pool = centres.loc[centres["city_key"].isin(["hangzhou", "chengdu", "wuhan"]) & (centres["err"] < 0.12)]
-    highs = pool.sort_values("pred_mean", ascending=False).drop_duplicates("city_key").head(2)
-    lows = pool.sort_values("pred_mean", ascending=True).drop_duplicates("city_key").head(2)
-    return pd.concat([highs, lows], ignore_index=True)
+
+    # Strictly blind to observed labels / error: pick 95th and 5th percentile of pred_mean in two showcase cities.
+    picked = []
+    for q_val, tag in ((0.95, "High-pred (P95)"), (0.05, "Low-pred (P05)")):
+        for city in ("hangzhou", "wuhan"):
+            sub = centres.loc[centres["city_key"].eq(city)].copy()
+            target_q = float(sub["pred_mean"].quantile(q_val))
+            idx = (sub["pred_mean"] - target_q).abs().idxmin()
+            row = sub.loc[[idx]].copy()
+            row["selection_tag"] = tag
+            picked.append(row)
+    return pd.concat(picked, ignore_index=True)
 
 
 def plot_figure(maps: dict[str, pd.DataFrame], stations_all: pd.DataFrame, cases: pd.DataFrame,
@@ -250,7 +328,9 @@ def plot_figure(maps: dict[str, pd.DataFrame], stations_all: pd.DataFrame, cases
     # Bottom row: 4 representative held-out station profiles (Panel D)
     x = np.arange(len(OUTCOMES))
     w = 0.36
-    tags = ["High-response #1", "High-response #2", "Low-response #1", "Low-response #2"]
+    tags = list(cases["selection_tag"]) if "selection_tag" in cases else [
+        "High-pred (P95)", "High-pred (P95)", "Low-pred (P05)", "Low-pred (P05)"
+    ]
     vals_all = []
     for i in range(min(4, len(cases))):
         row = cases.iloc[i]
@@ -276,8 +356,8 @@ def plot_figure(maps: dict[str, pd.DataFrame], stations_all: pd.DataFrame, cases
         ax.grid(axis="y", color="#e1e0d9", linewidth=0.4)
         if i == 0:
             ax.set_ylabel("Causal response (3-yr mean)", fontsize=6.5)
-    fig.text(0.04, 0.415, "(D) Representative held-out station response profiles (mlp[state_ae_sv] OOF)",
-             fontsize=8, fontweight="bold", color="#0b0b0b")
+    fig.text(0.04, 0.415, "(D) Blindly selected held-out station profiles (P95 & P05 predicted, mlp[state_ae_sv] OOF)",
+             fontsize=7.6, fontweight="bold", color="#0b0b0b")
     bar_handles = [
         Line2D([0], [0], color="#2a78d6", lw=5, label="Observed"),
         Line2D([0], [0], color="#eb6834", lw=5, label="Predicted (OOF)"),
@@ -297,6 +377,8 @@ def main(argv=None) -> int:
     parser.add_argument("--scenario-year", type=int, default=2022)
     parser.add_argument("--radius-km", type=float, default=28.0)
     parser.add_argument("--ensemble", type=int, default=5)
+    parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
+    parser.add_argument("--force", action="store_true")
     parser.add_argument("--device", default="cpu")
     args = parser.parse_args(argv)
 
@@ -315,8 +397,9 @@ def main(argv=None) -> int:
         maps[city] = predict_unseen_city(
             city, cells_dir, stations_all, out_maps,
             scenario_year=args.scenario_year, radius_km=args.radius_km,
-            ensemble=args.ensemble, device=args.device,
+            ensemble=args.ensemble, seeds=tuple(args.seeds), device=args.device, force=args.force,
         )
+    validate_prospective_maps(maps, cells_dir, out_maps, scenario_year=args.scenario_year)
     cases = pick_case_stations(cells_dir, stations_all)
     cases.to_csv(out_maps / "representative_station_cases.csv", index=False)
     plot_figure(maps, stations_all, cases, ROOT / "docs/paper/figures", scenario_year=args.scenario_year)

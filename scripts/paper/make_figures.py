@@ -206,47 +206,115 @@ def data_stations() -> pd.DataFrame:
 
 
 def data_headline() -> tuple[pd.DataFrame, bool]:
-    """Per outcome: best metric of Ours, of the best baseline and the placebo floor."""
-    outcomes = ["Activity", "Daily consumption", "Leisure & tourism", "Business & finance",
-                "Public services", "Nighttime lights"]
-    rng = np.random.default_rng(7)
-    ours = np.array([0.34, 0.33, 0.24, 0.22, 0.28, 0.48])
-    base = ours - rng.uniform(0.06, 0.14, len(ours))
-    floor = np.array([0.08, 0.10, 0.09, 0.09, 0.10, 0.12])
-    return pd.DataFrame({"outcome": outcomes, "ours": ours, "best_baseline": base, "floor": floor}), True
-
-
-def data_detail_rows() -> tuple[list[dict], bool]:
-    """Rows of Fig. 3: grouped bars per method x transfer mode plus example maps."""
-    rng = np.random.default_rng(11)
-    rows = []
-    specs = [
-        ("Daily consumption POI", "Cross-city $r$", 0.10, [0.12, 0.17, 0.21, 0.19, 0.33]),
-        ("Nighttime lights", "Cross-city $r$", 0.12, [0.15, 0.20, 0.30, 0.22, 0.48]),
-        ("Targeting uplift, top 20%", "Uplift (log points)", 0.0, [0.01, 0.03, 0.05, 0.03, 0.11]),
+    """Per outcome: real held-out cross-city Pearson r of Ours, Ridge[S+T], and placebo floor."""
+    order = [
+        ("activity_log", "Activity"),
+        ("daily_log", "Daily consumption"),
+        ("leisure_log", "Leisure & tourism"),
+        ("business_log", "Business & finance"),
+        ("public_log", "Public services"),
+        ("viirs_avg_asinh", "Nighttime lights"),
     ]
-    for title, metric, floor, centre in specs:
-        table = []
-        for method, value in zip(METHODS, centre, strict=True):
-            for mode, _ in MODES:
-                shift = {"kNN-1": -0.035, "kNN-5": -0.01, "Linear probe": 0.0}[mode]
-                table.append({"method": method, "mode": mode,
-                              "mean": max(value + shift * (1 + value) + rng.normal(0, 0.008), 0),
-                              "se": 0.008 + 0.01 * rng.random()})
-        truth = np.clip(rng.normal(0.12, 0.12, (3, 3)), -0.35, 0.4)
-        truth[1, 1] = 0.32
+    sv = pd.read_csv(ROOT / "outputs/representation/cell_eval/streetview/summary.csv")
+    st = pd.read_csv(ROOT / "outputs/representation/cell_eval/station_model/summary.csv")
+    ours = sv[(sv["sample"] == "main") & (sv["metric"] == "pearson") & (sv["baseline"] == "model[S+T+AE+SV]")].set_index("task")
+    base = st[(st["sample"] == "main") & (st["metric"] == "pearson") & (st["baseline"] == "ridge[state+treatment]")].set_index("task")
+    rows = []
+    for key, label in order:
         rows.append({
-            "title": title, "metric": metric, "floor": floor, "table": pd.DataFrame(table),
-            "observed": truth,
-            "ours": truth + rng.normal(0, 0.05, (3, 3)),
-            "baseline": np.full((3, 3), truth.mean()) + rng.normal(0, 0.03, (3, 3)),
-            "baseline_name": "B1 appearance",
-            "city": "Wuxi (held out)",
-            "station_value": "+0.32",
-            "image": ROOT / "outputs/satellite_context_1500m/images/wuxi/000757_2013_landsat8_rgb.png",
-            "coords": "[120.277, 31.484]",
+            "outcome": label,
+            "ours": float(ours.loc[key, "real_mean"]),
+            "best_baseline": float(base.loc[key, "real_mean"]),
+            "floor": float(ours.loc[key, "placebo_mean"]),
         })
-    return rows, True
+    return pd.DataFrame(rows), False
+
+
+def data_detail_benchmarks() -> dict:
+    """Real 44-city verified benchmarks for Fig. 3 (point prediction, uplift, retrieval, 3x3 case)."""
+    sv = pd.read_csv(ROOT / "outputs/representation/cell_eval/streetview/summary.csv")
+    sat = pd.read_csv(ROOT / "outputs/representation/cell_eval/multimodal_sat/summary.csv")
+    st = pd.read_csv(ROOT / "outputs/representation/cell_eval/station_model/summary.csv")
+    sp = pd.read_csv(ROOT / "outputs/representation/cell_eval/station_spatial/summary.csv")
+    ret = pd.read_csv(ROOT / "outputs/representation/cell_eval/multimodal_sat/retrieval.csv")
+
+    def _agg(df, baseline, sample, metric):
+        sub = df[(df["baseline"] == baseline) & (df["sample"] == sample) & (df["metric"] == metric)]
+        return float(sub["real_mean"].mean()), float(sub["placebo_mean"].mean()), float(sub["excess_over_placebo"].mean())
+
+    # Point prediction & uplift comparison
+    models_spec = [
+        ("kNN\n[S]", st, "knn[state]", MUTED),
+        ("Ridge\n[S+T]", st, "ridge[state+treatment]", YELLOW),
+        ("X-Learner\n[S+T]", st, "x_learner[state+treatment]", AQUA),
+        ("LightGBM\n[S+T+AE+SV]", sv, "lightgbm[state+treatment+alphaearth+streetview]", ORANGE),
+        ("MLP\n[S+T+AE]", sv, "model[S+T+AE]", "#6fa8e8"),
+        ("Ours\n[+SV]", sv, "model[S+T+AE+SV]", BLUE),
+        ("Ours\n[+SV+Sat]", sat, "mlp[state_ae_sv_sat]", "#154c94"),
+        ("Station\n[3x3]", sp, "station[spatial_base]", MAGENTA),
+    ]
+    bench = []
+    # Shared placebo floor for mlp_sat (inherits state+ae placebo arm)
+    mlp_main_pl = _agg(sv, "model[S+T+AE+SV]", "main", "pearson")[1]
+    mlp_ext_pl = _agg(sv, "model[S+T+AE+SV]", "extrapolation", "pearson")[1]
+    mlp_up_pl = _agg(sv, "model[S+T+AE+SV]", "main", "uplift_centre")[1]
+    mlp_fr_pl = _agg(sv, "model[S+T+AE+SV]", "main", "uplift_free")[1]
+    for label, df, bname, color in models_spec:
+        mr, mp, me = _agg(df, bname, "main", "pearson")
+        er, ep, ee = _agg(df, bname, "extrapolation", "pearson")
+        ur, up, ue = _agg(df, bname, "main", "uplift_centre")
+        fr, fp, fe = _agg(df, bname, "main", "uplift_free")
+        if np.isnan(mp):
+            mp, me = mlp_main_pl, mr - mlp_main_pl
+            ep, ee = mlp_ext_pl, er - mlp_ext_pl
+            up, ue = mlp_up_pl, ur - mlp_up_pl
+            fp, fe = mlp_fr_pl, fr - mlp_fr_pl
+        bench.append({
+            "label": label, "color": color,
+            "main_real": mr, "main_placebo": mp, "main_excess": me,
+            "extrap_real": er, "extrap_placebo": ep, "extrap_excess": ee,
+            "uplift_c_real": ur, "uplift_c_excess": ue,
+            "uplift_f_real": fr, "uplift_f_excess": fe,
+        })
+
+    # Cross-city & same-city retrieval (strict folds.csv)
+    ret_all = ret[ret["subset"] == "all"].pivot_table(
+        index="embedding", columns=["metric", "train_on"], values="value", aggfunc="mean"
+    )
+    ret_order = [
+        ("alphaearth", "AlphaEarth\n(frozen)", MUTED),
+        ("state", "State\n(raw)", YELLOW),
+        ("state+alphaearth", "State +\nAlphaEarth", ORANGE),
+        ("z_mlp[state_ae]", "z_MLP\n[S+AE]", "#6fa8e8"),
+        ("z_mlp[state_ae_sv]", "z_MLP\n[S+AE+SV]", BLUE),
+        ("z_mlp[state_ae_sv_sat]", "z_MLP\n[+Sat]", "#154c94"),
+    ]
+    ret_rows = []
+    for key, label, color in ret_order:
+        ret_rows.append({
+            "label": label, "color": color,
+            "cc_real": float(ret_all.loc[key, ("retrieval_r_cross_city", "real")]),
+            "cc_placebo": float(ret_all.loc[key, ("retrieval_r_cross_city", "placebo")]),
+            "sc_real": float(ret_all.loc[key, ("retrieval_r_same_city", "real")]),
+            "sc_placebo": float(ret_all.loc[key, ("retrieval_r_same_city", "placebo")]),
+        })
+
+    # Real 3x3 held-out station map from state_ae_sv_e5 OOF (Wuhan high-response case)
+    cells = pd.read_parquet(ROOT / "data/active/cell_inputs/cells.parquet")
+    oof = pd.read_parquet(ROOT / "outputs/representation/cell_model/state_ae_sv_e5/oof.parquet")
+    pred_act = oof[(oof["train_on"] == "real") & (oof["outcome"] == "activity_log")].groupby("unit_id")["prediction"].mean()
+    sub = cells[(~cells["is_fake"]) & (cells["sample"] == "main") & (cells["station_key"] == "wuhan:1736")].copy()
+    sub["pred"] = pred_act.reindex(sub.index)
+    obs_grid = np.full((3, 3), np.nan)
+    pred_grid = np.full((3, 3), np.nan)
+    for _, r in sub.iterrows():
+        rr, cc = int(r["d_row"]) + 1, int(r["d_col"]) + 1
+        if 0 <= rr < 3 and 0 <= cc < 3:
+            obs_grid[rr, cc] = float(r["y:activity_log"])
+            pred_grid[rr, cc] = float(r["pred"])
+
+    return {"bench": pd.DataFrame(bench), "retrieval": pd.DataFrame(ret_rows),
+            "obs_3x3": obs_grid, "pred_3x3": pred_grid, "case_title": "Wuhan held-out station (2017)"}
 
 
 def data_poi_audit() -> dict:
@@ -296,16 +364,17 @@ V2_NAMES = {"activity_log": "Activity", "daily_log": "Daily consumption", "leisu
 
 
 def data_label_quality() -> tuple[dict, bool]:
-    """Pilot label-quality outputs (matching, centre cells); swap for the production release."""
-    path = pd.read_csv(PILOT / "event_path.csv")
-    pred = pd.read_csv(PILOT / "predictability.csv")
-    noise = pd.read_csv(PILOT / "noise_and_breaks.csv")
-    keep_t = lambda d: d[(d["transform"].eq("qn")) | (d["family"].eq("viirs"))]  # noqa: E731
-    pred = keep_t(pred)[lambda d: d["anticipation"].eq(2) & d["outcome"].isin(V2_NAMES)]
-    pred = pred.groupby(["outcome", "is_fake"])["cv_r_m5"].mean().unstack("is_fake")
-    noise = keep_t(noise)[lambda d: d["anticipation"].eq(2) & d["outcome"].isin(V2_NAMES)]
-    noise = noise.set_index("outcome")[["reliability_m1", "reliability_m5", "reliability_m10"]]
-    return {"path": keep_t(path), "pred": pred, "noise": noise}, False
+    """44-city production label-quality outputs (matching, A=0/1/2 anticipation robustness)."""
+    et = pd.read_csv(ROOT / "outputs/causal/anticipation_compare/event_time.csv")
+    gt = pd.read_csv(ROOT / "outputs/causal/anticipation_compare/gates.csv")
+    prod = pd.read_csv(ROOT / "outputs/causal/labels_production/gates.csv")
+    prod_m = prod[(prod["event_type"] == "opening") & (prod["estimator"] == "match")
+                  & ((prod["transform"] == "normalized") | (prod["outcome"] == "viirs_avg_asinh"))]
+    prod_m = prod_m[prod_m["outcome"].isin(V2_NAMES)].set_index("outcome")
+    gt_m = gt[(gt["event_type"] == "opening") & (gt["estimator"] == "match")
+              & ((gt["transform"] == "normalized") | (gt["outcome"] == "viirs_avg_asinh"))
+              & (gt["outcome"].isin(V2_NAMES))]
+    return {"event_time": et, "prod_gates": prod_m, "ant_gates": gt_m}, False
 
 
 # ---------------------------------------------------------------- figures
@@ -315,7 +384,7 @@ def fig1_overview() -> None:
     stations = data_stations()
     headline, placeholder = data_headline()
     fig = plt.figure(figsize=(FULL_WIDTH, 3.4))
-    card(fig, 0.0, 0.0, 0.43, 1.0, "A  Study area", "5,048 openings, 44 cities")
+    card(fig, 0.0, 0.0, 0.43, 1.0, "A  Study area", "5,002 openings, 44 cities")
     card(fig, 0.45, 0.0, 0.55, 1.0, "B  Response-based representation", "held-out cities")
     ax = fig.add_axes([0.06, 0.1, 0.35, 0.72])
     city = stations.groupby("city_key").agg(lon=("wgs84_lon", "median"), lat=("wgs84_lat", "median"),
@@ -346,8 +415,8 @@ def fig1_overview() -> None:
     ax.spines["left"].set_visible(False)
     ax.set_xlim(0, 0.58)
     ax.set_xlabel("Cross-city correlation with estimated response")
-    top_legend(ax, ncol=3, handles=[Patch(color=BLUE, label="Ours"),
-                                    Line2D([], [], color=INK2, lw=1.2, label="Best baseline"),
+    top_legend(ax, ncol=3, handles=[Patch(color=BLUE, label="Ours (MLP+SV)"),
+                                    Line2D([], [], color=INK2, lw=1.2, label="Ridge [S+T]"),
                                     Line2D([], [], color=FLOOR, lw=0.9, ls=(0, (2, 1.5)),
                                            label="Placebo floor")])
     if placeholder:
@@ -428,77 +497,85 @@ def fig2_method() -> None:
 
 
 def fig3_detail() -> None:
-    rows, placeholder = data_detail_rows()
-    height_per_row = 2.45
-    fig = plt.figure(figsize=(FULL_WIDTH, height_per_row * len(rows)))
-    n = len(rows)
-    row_h = 1.0 / n
-    short = {"B0 trend": "trend\n(B0)", "B1 appearance": "appearance\n(B1)", "B2 ridge": "ridge\n(B2)",
-             "B3 first-gen": "first-gen\n(B3)", "Ours": "ours"}
-    for i, row in enumerate(rows):
-        y0 = 1.0 - (i + 1) * row_h
-        subtitle = row["city"] + ("  ·  placeholder data" if placeholder else "")
-        card(fig, 0.0, y0 + 0.006, 1.0, row_h - 0.012, row["title"])
-        fig.text(0.985, y0 + row_h - 0.006 - 0.012 * FULL_WIDTH / (height_per_row * n) * n / 1.0,
-                 subtitle, ha="right", va="top", fontsize=6.4,
-                 color=PLACEHOLDER_RED if placeholder else MUTED)
+    data = data_detail_benchmarks()
+    bench = data["bench"]
+    ret = data["retrieval"]
+    fig = plt.figure(figsize=(FULL_WIDTH, 5.6))
+    card(fig, 0.0, 0.51, 0.57, 0.49, "A  Held-out cross-city prediction", "excess over placebo (6-outcome mean)")
+    card(fig, 0.59, 0.51, 0.41, 0.49, "B  Station targeting uplift", "main sample (top 20%)")
+    card(fig, 0.0, 0.0, 0.61, 0.49, "C  Unseen-city analog retrieval", "strict fold alignment")
+    card(fig, 0.63, 0.0, 0.37, 0.49, "D  3×3 map", "Wuhan (2017)")
 
-        ax = fig.add_axes([0.075, y0 + 0.24 * row_h, 0.45, 0.55 * row_h])
-        table = row["table"]
-        width = 0.26
-        for m_i, method in enumerate(METHODS):
-            for j, (mode, hatch) in enumerate(MODES):
-                cell = table[(table["method"] == method) & (table["mode"] == mode)].iloc[0]
-                x = m_i + (j - 1) * width
-                ax.bar(x, cell["mean"], width * 0.92, color=METHOD_COLOR[method], hatch=hatch,
-                       edgecolor="white", linewidth=0)
-                ax.errorbar(x, cell["mean"], yerr=cell["se"], color=INK2, lw=0.6, capsize=1.3,
-                            capthick=0.6)
-        ax.axhline(row["floor"], color=FLOOR, lw=0.9, ls=(0, (2, 1.5)), zorder=4)
-        ax.text(len(METHODS) - 0.42, row["floor"], "placebo\nfloor", fontsize=5.6, color=INK,
-                va="center", ha="left")
-        ax.set_xticks(range(len(METHODS)), [short[m] for m in METHODS], rotation=0, fontsize=6.6,
-                      weight="bold", linespacing=1.1)
-        ax.tick_params(axis="x", length=0)
-        ax.set_ylabel(row["metric"])
-        ax.set_xlim(-0.6, len(METHODS) - 0.4)
-        ax.set_ylim(top=ax.get_ylim()[1] * 1.08)
-        handles = [Patch(facecolor="#6f6e69", hatch=h, edgecolor="white", lw=0, label=m) for m, h in MODES]
-        top_legend(ax, ncol=3, handles=handles, handlelength=2.4)
+    # Panel A: Main vs Extrapolation excess Pearson r
+    ax = fig.add_axes([0.07, 0.585, 0.48, 0.30])
+    x = np.arange(len(bench))
+    w = 0.36
+    ax.bar(x - w / 2, bench["main_excess"], w, color=bench["color"], edgecolor="white", lw=0, label="Main (2015–2021)")
+    ax.bar(x + w / 2, bench["extrap_excess"], w, color=bench["color"], alpha=0.55, hatch="////",
+           edgecolor="white", lw=0, label="Extrapolation (2022–2023)")
+    for xi, (m_v, e_v) in enumerate(zip(bench["main_excess"], bench["extrap_excess"], strict=True)):
+        ax.text(xi - w / 2, m_v + 0.008, f"{m_v:.2f}", ha="center", va="bottom", fontsize=5.2, color=INK2)
+        ax.text(xi + w / 2, e_v + 0.008, f"{e_v:.2f}", ha="center", va="bottom", fontsize=5.0, color=MUTED)
+    ax.set_xticks(x, bench["label"], fontsize=5.5)
+    ax.tick_params(axis="x", length=0)
+    ax.set_ylim(0, 0.44)
+    ax.set_ylabel("Excess Pearson $r$ (real − placebo)")
+    top_legend(ax, ncol=2, handles=[
+        Patch(facecolor=BLUE, edgecolor="white", label="Main (2015–2021)"),
+        Patch(facecolor=BLUE, alpha=0.55, hatch="////", edgecolor="white", label="Extrapolation (2022–2023)"),
+    ])
 
-        map_w, gap = 0.118, 0.016
-        map_h = 0.33 * row_h
-        x0 = 0.6
-        top_y, bottom_y = y0 + 0.44 * row_h, y0 + 0.05 * row_h
-        ax_obs = fig.add_axes([x0, top_y, map_w, map_h])
-        norm = response_map(ax_obs, row["observed"], "Estimated response", star=True)
-        ax_ours = fig.add_axes([x0 + map_w + gap, top_y, map_w, map_h])
-        response_map(ax_ours, row["ours"], "Ours")
-        ax_img = fig.add_axes([x0, bottom_y, map_w, map_h])
-        image = mpimg.imread(row["image"]) if Path(row["image"]).exists() else np.full((51, 51, 3), 0.6)
-        ax_img.imshow(image, interpolation="nearest")
-        h, w = image.shape[:2]
-        for k in (1, 2):
-            ax_img.axhline(k * h / 3, color="white", lw=0.5, alpha=0.7)
-            ax_img.axvline(k * w / 3, color="white", lw=0.5, alpha=0.7)
-        ax_img.plot([w / 2], [h / 2 - h * 0.04], marker="v", color=INK, markersize=8, mec="white", mew=0.8)
-        ax_img.text(w / 2 + w * 0.09, h / 2 - h * 0.13, row["station_value"], color="white", fontsize=6.8,
-                    weight="bold")
-        ax_img.set_xticks([]), ax_img.set_yticks([]), ax_img.grid(False)
-        ax_img.set_title("Pre-opening image", fontsize=6.8, color=INK, pad=2)
-        ax_img.text(0.0, -0.05, row["coords"], transform=ax_img.transAxes, fontsize=5.4, color=INK2, va="top")
-        ax_img.annotate("", xy=(1.0, -0.08), xytext=(0.5, -0.08), xycoords="axes fraction",
-                        arrowprops=dict(arrowstyle="|-|", color=MUTED, lw=0.5, mutation_scale=1.6))
-        ax_img.text(0.75, -0.12, "750 m", transform=ax_img.transAxes, ha="center", va="top", fontsize=5.6,
-                    color=MUTED)
-        ax_base = fig.add_axes([x0 + map_w + gap, bottom_y, map_w, map_h])
-        response_map(ax_base, row["baseline"], row["baseline_name"])
-        cax = fig.add_axes([x0 + 2 * map_w + gap + 0.03, bottom_y + 0.04 * row_h, 0.011, 0.66 * row_h])
-        sm = plt.cm.ScalarMappable(norm=norm, cmap=DIVERGING)
-        cb = fig.colorbar(sm, cax=cax)
-        cb.outline.set_visible(False)
-        cb.ax.tick_params(labelsize=5.8, length=1.5, color=AXIS)
-        cb.set_label("Response (log points)", fontsize=6, color=INK2)
+    # Panel B: Targeting uplift (label-based & label-free excess)
+    ax = fig.add_axes([0.695, 0.585, 0.285, 0.30])
+    sel_b = bench.iloc[[1, 2, 3, 5, 6, 7]].reset_index(drop=True)
+    y = np.arange(len(sel_b))[::-1]
+    h = 0.35
+    ax.barh(y + h / 2, sel_b["uplift_c_excess"], h, color=BLUE, label="Label-based (centre)")
+    ax.barh(y - h / 2, sel_b["uplift_f_excess"], h, color=ORANGE, label="Label-free (raw diff)")
+    for yi, (uc, uf) in zip(y, zip(sel_b["uplift_c_excess"], sel_b["uplift_f_excess"], strict=True)):
+        ax.text(uc + 0.01, yi + h / 2, f"{uc:.2f}", va="center", fontsize=5.3, color=INK2)
+        ax.text(uf + 0.01, yi - h / 2, f"{uf:.2f}", va="center", fontsize=5.3, color=INK2)
+    short_b = ["Ridge [S+T]", "X-Learner", "LightGBM", "Ours [+SV]", "Ours [+Sat]", "Station [3×3]"]
+    ax.set_yticks(y, short_b, fontsize=5.6)
+    ax.tick_params(axis="y", length=0)
+    ax.grid(axis="x"), ax.grid(axis="y", visible=False)
+    ax.spines["left"].set_visible(False)
+    ax.set_xlim(0, 0.62)
+    ax.set_xlabel("Excess targeting uplift (real − placebo)")
+    top_legend(ax, ncol=2)
+
+    # Panel C: Cross-city & same-city analog retrieval (real bars + placebo ticks)
+    ax = fig.add_axes([0.07, 0.08, 0.52, 0.295])
+    xr = np.arange(len(ret))
+    wr = 0.36
+    ax.bar(xr - wr / 2, ret["cc_real"], wr, color=ret["color"], edgecolor="white", lw=0)
+    ax.bar(xr + wr / 2, ret["sc_real"], wr, color=ret["color"], alpha=0.55, hatch="....", edgecolor="white", lw=0)
+    for xi, rrow in ret.iterrows():
+        ax.plot([xi - wr, xi], [rrow["cc_placebo"]] * 2, color=FLOOR, lw=0.9, ls=(0, (2, 1.5)))
+        ax.plot([xi, xi + wr], [rrow["sc_placebo"]] * 2, color=FLOOR, lw=0.9, ls=(0, (2, 1.5)))
+        ax.text(xi - wr / 2, rrow["cc_real"] + 0.008, f"{rrow['cc_real']:.2f}", ha="center", va="bottom", fontsize=5.3, color=INK2)
+        ax.text(xi + wr / 2, rrow["sc_real"] + 0.008, f"{rrow['sc_real']:.2f}", ha="center", va="bottom", fontsize=5.3, color=MUTED)
+    ax.set_xticks(xr, ret["label"], fontsize=5.8)
+    ax.tick_params(axis="x", length=0)
+    ax.set_ylim(0, 0.46)
+    ax.set_ylabel("Retrieval Pearson $r$")
+    top_legend(ax, ncol=3, handles=[
+        Patch(facecolor=BLUE, edgecolor="white", label="Cross-city (unseen)"),
+        Patch(facecolor=BLUE, alpha=0.55, hatch="....", edgecolor="white", label="Same-city (>2 km)"),
+        Line2D([], [], color=FLOOR, lw=0.9, ls=(0, (2, 1.5)), label="Placebo floor"),
+    ])
+
+    # Panel D: Real 3x3 observed vs predicted response map (Wuhan held-out station)
+    ax_obs = fig.add_axes([0.655, 0.14, 0.135, 0.22])
+    norm = response_map(ax_obs, data["obs_3x3"], "Observed (match)", star=True, vmax=1.2)
+    ax_prd = fig.add_axes([0.81, 0.14, 0.135, 0.22])
+    response_map(ax_prd, data["pred_3x3"], "Ours (OOF)", vmax=1.2)
+    cax = fig.add_axes([0.67, 0.075, 0.26, 0.018])
+    sm = plt.cm.ScalarMappable(norm=norm, cmap=DIVERGING)
+    cb = fig.colorbar(sm, cax=cax, orientation="horizontal")
+    cb.outline.set_visible(False)
+    cb.ax.tick_params(labelsize=5.5, length=1.5, color=AXIS)
+    cb.set_label("Activity response (quantile-aligned log POI)", fontsize=5.6, color=INK2)
     save(fig, "fig_detail")
 
 
@@ -584,63 +661,62 @@ def fig4_diagnosis() -> None:
 
 
 def fig5_label_quality() -> None:
-    data, placeholder = data_label_quality()
-    tag = "placeholder data" if placeholder else "pilot data"
-    path = data["path"]
+    data, _ = data_label_quality()
+    et = data["event_time"]
+    prod = data["prod_gates"]
+    ant = data["ant_gates"]
     fig = plt.figure(figsize=(FULL_WIDTH, 5.0))
-    card(fig, 0.0, 0.5, 1.0, 0.5, "A  Treated cells versus placebo openings")
-    card(fig, 0.0, 0.0, 0.49, 0.48, "B  Learnable heterogeneity")
-    card(fig, 0.51, 0.0, 0.49, 0.48, "C  Signal share by number of controls")
+    card(fig, 0.0, 0.5, 1.0, 0.5, "A  44-city event-time trajectories (A=0, 1, 2)")
+    card(fig, 0.0, 0.0, 0.49, 0.48, "B  Learnable heterogeneity (44 cities)")
+    card(fig, 0.51, 0.0, 0.49, 0.48, "C  Signal share ρ across anticipation windows")
     fig.legend(handles=[Line2D([], [], color=BLUE, lw=1.5, marker="o", markersize=3.2, mec="white",
-                               label="treated cells"),
-                        Line2D([], [], color=MUTED, lw=1.5, marker="o", markersize=3.2, mec="white",
-                               label="placebo openings"),
-                        Patch(color="#fdf0ea", label="anticipation window")],
-               loc="upper right", bbox_to_anchor=(0.985, 0.99), ncol=3, frameon=False, fontsize=6.2)
+                               label="A = 1 (main)"),
+                        Line2D([], [], color=MUTED, lw=1.1, ls="--", marker="s", markersize=2.6, mec="white",
+                               label="A = 0"),
+                        Line2D([], [], color=ORANGE, lw=1.1, ls=":", marker="^", markersize=2.8, mec="white",
+                               label="A = 2"),
+                        Patch(color="#fdf0ea", label="anticipation (t = −1)")],
+               loc="upper right", bbox_to_anchor=(0.985, 0.99), ncol=4, frameon=False, fontsize=6.0)
     for i, outcome in enumerate(["activity_log", "leisure_log", "viirs_avg_asinh"]):
         ax = fig.add_axes([0.07 + i * 0.32, 0.6, 0.25, 0.27])
-        part = path[path["outcome"].eq(outcome) & path["anticipation"].eq(2)].sort_values("event_time")
-        ax.axvspan(-2.5, -0.5, color="#fdf0ea", zorder=0)
+        ax.axvspan(-1.5, -0.5, color="#fdf0ea", zorder=0)
         ax.axvline(0, color=AXIS, lw=0.8)
         ax.axhline(0, color=AXIS, lw=0.6)
-        for fake, color in ((True, MUTED), (False, BLUE)):
-            sub = part[part["is_fake"].eq(fake)]
-            ax.fill_between(sub["event_time"], sub["mean"] - 1.96 * sub["se"], sub["mean"] + 1.96 * sub["se"],
-                            color=color, alpha=0.15, lw=0)
-            ax.plot(sub["event_time"], sub["mean"], color=color, lw=1.5, marker="o", markersize=3.2,
-                    mec="white", mew=0.6)
+        for rel, col, ls, mk, lw in (("a0", MUTED, "--", "s", 1.0), ("a2", ORANGE, ":", "^", 1.0), ("a1", BLUE, "-", "o", 1.5)):
+            sub = et[(et["outcome"] == outcome) & (et["release"] == rel) & (et["estimator"] == "match")].sort_values("event_time")
+            ax.plot(sub["event_time"], sub["mean_sd"], color=col, lw=lw, ls=ls, marker=mk,
+                    markersize=3.0 if rel == "a1" else 2.4, mec="white", mew=0.4)
         ax.set_title(V2_NAMES[outcome], loc="left", fontsize=7.5, color=INK, weight="bold")
-        ax.set_xticks([-5, -2, -1, 1, 2, 3])
+        ax.set_xticks([-4, -2, -1, 1, 3, 5])
         ax.set_xlabel("Years relative to opening")
         if i == 0:
-            ax.set_ylabel("Effect (log points)")
-        placeholder_tag(ax, tag)
+            ax.set_ylabel("Mean effect (SD units)")
 
-    pred = data["pred"].reindex([o for o in V2_NAMES if o in data["pred"].index])
+    order = [o for o in V2_NAMES if o in prod.index]
     ax = fig.add_axes([0.2, 0.08, 0.26, 0.28])
-    dumbbell(ax, [V2_NAMES[o] for o in pred.index], pred[True], pred[False], "placebo openings",
-             "treated cells", xlabel="Cross-city predictability $r$")
-    ax.set_xlim(0, 0.6)
+    dumbbell(ax, [V2_NAMES[o] for o in order],
+             [float(prod.loc[o, "cv_r_fake"]) for o in order],
+             [float(prod.loc[o, "cv_r_real"]) for o in order],
+             "placebo openings", "treated cells", xlabel="Cross-city predictability $r$")
+    ax.set_xlim(0, 0.48)
     top_legend(ax, ncol=2)
-    placeholder_tag(ax, tag)
-    ax.texts[-1].set_position((1.0, 1.1))
 
-    noise = data["noise"].reindex([o for o in V2_NAMES if o in data["noise"].index])
-    ax = fig.add_axes([0.58, 0.08, 0.3, 0.3])
-    controls = [1, 5, 10]
-    ends = spread_labels([noise.loc[o, "reliability_m10"] for o in noise.index], 0.028)
-    for k, outcome in enumerate(noise.index):
-        values = [noise.loc[outcome, f"reliability_m{m}"] for m in controls]
+    ax = fig.add_axes([0.58, 0.11, 0.28, 0.28])
+    piv_r = ant.pivot_table(index="outcome", columns="anticipation", values="reliability").reindex(order)
+    ant_vals = [0, 1, 2]
+    ends = spread_labels([float(piv_r.loc[o, 2]) for o in order], 0.032)
+    for k, outcome in enumerate(order):
+        values = [float(piv_r.loc[outcome, a]) for a in ant_vals]
         color = ORANGE if outcome == "viirs_avg_asinh" else BLUE
-        strong = outcome in ("activity_log", "viirs_avg_asinh")
-        ax.plot(controls, values, color=color, lw=1.4 if strong else 1.0, marker="o", markersize=3,
-                mec="white", mew=0.5, alpha=1.0 if strong else 0.5)
-        ax.text(10.6, ends[k], V2_NAMES[outcome], fontsize=5.8, color=INK2, va="center")
-    ax.set_xticks(controls)
-    ax.set_xlim(0.5, 10.4)
-    ax.set_xlabel("Matched controls averaged (M)")
+        strong = outcome in ("activity_log", "leisure_log", "viirs_avg_asinh")
+        ax.plot(ant_vals, values, color=color, lw=1.4 if strong else 1.0, marker="o", markersize=3,
+                mec="white", mew=0.5, alpha=1.0 if strong else 0.55)
+        ax.text(2.08, ends[k], V2_NAMES[outcome], fontsize=5.8, color=INK2, va="center")
+    ax.set_xticks(ant_vals, ["A = 0", "A = 1\n(main)", "A = 2"])
+    ax.set_xlim(-0.2, 2.15)
+    ax.set_ylim(0.12, 0.68)
+    ax.set_xlabel("Anticipation window")
     ax.set_ylabel("Signal share ρ")
-    placeholder_tag(ax, tag)
     save(fig, "fig_label_quality")
 
 

@@ -99,7 +99,7 @@ def main(argv=None) -> int:
     arms = ["real", "placebo"]
     if "satellite" in args.inputs:
         images, position = satellite_stack(cells_dir, cells["station_order"].unique())
-        image_index = cells["station_order"].map(position).fillna(-1).astype(int).to_numpy()
+        image_index = cells["station_order"].map(position).fillna(-1).astype(int).to_numpy(copy=True)
         image_index[fake] = -1
         arms = ["real"]
     streetview = None

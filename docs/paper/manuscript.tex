@@ -182,11 +182,11 @@ where $e_{(d_r,d_c)}$ encodes the relative ring offset and $e_{\text{est}}$ is i
 \begin{equation}
 \mathcal{L}(\theta,\phi)
 = \frac{1}{|\mathcal{B}|}\sum_{i\in\mathcal{B}}
-  \frac{\sum_{(d_r,d_c),k,h} m_{i,(d_r,d_c),k,h}\, w_{i,(d_r,d_c),k,h}\, \ell_\delta\!\left(\hat{L}_{i,(d_r,d_c),k,h} - L_{i,(d_r,d_c),k,h}\right)}
-       {\sum_{(d_r,d_c),k,h} m_{i,(d_r,d_c),k,h}\, w_{i,(d_r,d_c),k,h}},
+  \frac{\sum_{\omega} m_{i,\omega}\, w_{i,\omega}\, \ell_\delta\!\left(\hat{L}_{i,\omega} - L_{i,\omega}\right)}
+       {\sum_{\omega} m_{i,\omega}\, w_{i,\omega}},
 \label{eq:loss}
 \end{equation}
-where $m$ masks censored, missing, or gate-rejected targets (excluding transfer line additions), $w$ reflects design reliability and family balance, and $\ell_\delta$ is the Huber loss ($\delta=1.0$).
+where $\omega=((d_r,d_c),k,h)$ indexes cell offset, outcome, and horizon, $m$ masks censored, missing, or gate-rejected targets (excluding transfer line additions), $w$ reflects design reliability and family balance, and $\ell_\delta$ is the Huber loss ($\delta=1.0$).
 
 Once trained, the decoupled state encoder enables \emph{zero-shot city-wide prospective mapping}. For every unserved land grid $g$ in a held-out city, we compute $z_g=f_\theta(S_g)$ (using the same missingness masks where street-view imagery is absent) and evaluate Eq.~\eqref{eq:model_head} under a standardized hypothetical station opening $T_{\text{std}}$ and city context $C_{\text{city}}$. This yields three planning products: a continuous prospective response surface, response-archetype zonation clustered in $z$-space (contrasted directly against observational AlphaEarth zones), and cross-city analog-station retrieval identifying historically comparable stations in training cities.
 
@@ -262,31 +262,33 @@ Table~\ref{tab:gates} summarizes the 44-city production admission gates across a
 \caption{44-city production admission gates for first-time station openings ($A=1$, 3\,km land donors, six primary outcomes: quantile-aligned POI families and asinh VIIRS nighttime lights).}
 \label{tab:gates}
 \footnotesize
-\setlength{\tabcolsep}{4pt}
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{llrrrrrrr}
 \toprule
-Estimator & Outcome & $N_{\text{real}}$ & Bias (sd) & $\rho$ & $r^{\text{real}}_{\text{cv}}$ & $r^{\text{placebo}}_{\text{cv}}$ & Gap $\Delta$ & Status \\
+Est. & Outcome & $N_{\text{real}}$ & Bias & $\rho$ & $r^{\text{real}}_{\text{cv}}$ & $r^{\text{plac}}_{\text{cv}}$ & $\Delta$ & Status \\
 \midrule
 Match & Activity & 88,183 & 0.014 & 0.388 & 0.280 & 0.083 & $+0.198$ & pass \\
-Match & Daily consumption & 89,837 & 0.014 & 0.491 & 0.264 & 0.099 & $+0.165$ & pass \\
-Match & Leisure \& tourism & 89,837 & 0.030 & 0.622 & 0.196 & 0.060 & $+0.137$ & pass \\
-Match & Business \& finance & 88,183 & 0.008 & 0.586 & 0.224 & 0.047 & $+0.177$ & pass \\
-Match & Public services & 89,210 & 0.001 & 0.478 & 0.260 & 0.143 & $+0.117$ & pass \\
-Match & Nighttime lights & 89,837 & 0.011 & 0.194 & 0.400 & 0.096 & $+0.304$ & pass \\
+Match & Daily cons. & 89,837 & 0.014 & 0.491 & 0.264 & 0.099 & $+0.165$ & pass \\
+Match & Leisure & 89,837 & 0.030 & 0.622 & 0.196 & 0.060 & $+0.137$ & pass \\
+Match & Business & 88,183 & 0.008 & 0.586 & 0.224 & 0.047 & $+0.177$ & pass \\
+Match & Public & 89,210 & 0.001 & 0.478 & 0.260 & 0.143 & $+0.117$ & pass \\
+Match & Lights & 89,837 & 0.011 & 0.194 & 0.400 & 0.096 & $+0.304$ & pass \\
 \midrule
 MC & Activity & 53,800 & 0.001 & 0.279 & 0.424 & 0.374 & $+0.051$ & pass \\
-MC & Daily consumption & 60,758 & 0.013 & 0.384 & 0.419 & 0.361 & $+0.057$ & pass \\
-MC & Leisure \& tourism & 60,758 & 0.056 & 0.588 & 0.363 & 0.299 & $+0.064$ & pass \\
-MC & Business \& finance & 53,800 & 0.001 & 0.550 & 0.333 & 0.250 & $+0.082$ & pass \\
-MC & Public services & 58,466 & 0.011 & 0.395 & 0.430 & 0.414 & $+0.016$ & fail \\
-MC & Nighttime lights & 60,758 & 0.027 & 0.363 & 0.576 & 0.278 & $+0.297$ & pass \\
+MC & Daily cons. & 60,758 & 0.013 & 0.384 & 0.419 & 0.361 & $+0.057$ & pass \\
+MC & Leisure & 60,758 & 0.056 & 0.588 & 0.363 & 0.299 & $+0.064$ & pass \\
+MC & Business & 53,800 & 0.001 & 0.550 & 0.333 & 0.250 & $+0.082$ & pass \\
+MC & Public & 58,466 & 0.011 & 0.395 & 0.430 & 0.414 & $+0.016$ & fail \\
+MC & Lights & 60,758 & 0.027 & 0.363 & 0.576 & 0.278 & $+0.297$ & pass \\
 \midrule
 GSC & Activity & 31,710 & 0.033 & 0.110 & 0.171 & 0.065 & $+0.107$ & pass \\
-GSC & Leisure \& tourism & 35,370 & 0.061 & 0.530 & 0.357 & 0.222 & $+0.134$ & pass \\
-GSC & Nighttime lights & 60,758 & 0.009 & 0.367 & 0.550 & 0.247 & $+0.303$ & pass \\
-GSC & Daily / Bus. / Pub. & 31.7--35.4k & $\le 0.030$ & $-0.31$--$0.59$ & $-0.01$--$0.13$ & $-0.03$--$0.04$ & $0.01$--$0.10$ & fail (3/3) \\
+GSC & Leisure & 35,370 & 0.061 & 0.530 & 0.357 & 0.222 & $+0.134$ & pass \\
+GSC & Lights & 60,758 & 0.009 & 0.367 & 0.550 & 0.247 & $+0.303$ & pass \\
+GSC & Daily/Bus./Pub. & 32--35k & $\le 0.030$ & $-0.31$--$0.59$ & $-0.01$--$0.13$ & $-0.03$--$0.04$ & $0.01$--$0.10$ & fail (3/3) \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 Anticipation-window sensitivity ($A\in\{0,1,2\}$ for matching across all 44 cities; Fig.~\ref{fig:labelquality}A,C) confirms both the stability of unit-level spatial rankings and the rationale for $A=1$. Under $A=0$, all 6/6 outcomes pass with bias $\le 0.043\,\text{sd}$, and under $A=2$, 5/6 pass (only \texttt{daily\_log} dips to $\Delta=0.040<0.05$ while keeping bias $0.009\,\text{sd}$ and $\rho=0.459$). Across 24,259 ($A=0$) and 22,842 ($A=2$) shared cells, 3-year post-opening labels correlate tightly with the $A=1$ primary specification (Pearson $r=0.815$--$0.847$ for $A=0$ and $0.825$--$0.856$ for $A=2$; Spearman $0.756$--$0.802$). Mean-effect ratios scale monotonically: setting $A=0$ attenuates post-opening magnitudes to $64.2$--$87.1\%$ of $A=1$ because measurable pre-opening anticipation already appears at $t=-1$ in business ($+0.068\,\text{sd}$), leisure ($+0.075\,\text{sd}$), and public services ($+0.063\,\text{sd}$), whereas $A=2$ expands magnitudes to $119.2$--$133.5\%$ at the cost of reduced sample depth and wider pre-baseline drift. Accordingly, $A=1$ matching forms the primary supervision target for all representation experiments below.
@@ -303,28 +305,30 @@ Table~\ref{tab:benchmark} and Fig.~\ref{fig:detail}A--B report strictly held-out
 \caption{Held-out cross-city point prediction and station targeting uplift (six-outcome mean across 5 folds $\times$ 3 seeds). Main sample: 2015--2021 openings (41 cities); extrapolation: 2022--2023 openings (32 cities). Parentheses show excess over placebo ($\text{real}-\text{placebo}$).}
 \label{tab:benchmark}
 \footnotesize
-\setlength{\tabcolsep}{3.5pt}
+\setlength{\tabcolsep}{3pt}
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{lcccccc}
 \toprule
- & \multicolumn{4}{c}{Main sample (2015--2021)} & \multicolumn{2}{c}{Extrapolation (2022--2023)} \\
+ & \multicolumn{4}{c}{Main sample (2015--2021)} & \multicolumn{2}{c}{Extrap. (2022--23)} \\
 \cmidrule(lr){2-5}\cmidrule(lr){6-7}
-Model & $r$ (real / exc.) & Skill & Uplift$_{\text{ctr}}$ (exc.) & Uplift$_{\text{free}}$ (exc.) & $r$ (real / exc.) & Skill \\
+Model & $r$ (exc.) & Skill & Uplift$_{\text{ctr}}$ (exc.) & Uplift$_{\text{free}}$ (exc.) & $r$ (exc.) & Skill \\
 \midrule
 \texttt{train\_mean} (B0) & $-0.039$ ($+0.001$) & 0.000 & --- & --- & $-0.001$ ($-0.013$) & 0.000 \\
 \texttt{kNN[S]} (B1) & 0.316 ($+0.211$) & 0.098 & 0.393 ($+0.319$) & 0.382 ($+0.115$) & 0.161 ($+0.069$) & $-0.006$ \\
 \texttt{Ridge[S+T]} (B1) & 0.361 ($+0.227$) & 0.136 & 0.475 ($+0.372$) & 0.427 ($+0.274$) & 0.186 ($+0.107$) & $-0.020$ \\
 \texttt{X-Learner[S+T]} (B2) & 0.275 ($+0.265$) & 0.069 & 0.400 ($+0.383$) & 0.372 ($+0.254$) & 0.128 ($+0.128$) & 0.025 \\
-\texttt{LightGBM[S+T+AE+SV]} & \textbf{0.444} ($+0.320$) & \textbf{0.200} & \textbf{0.566} ($+0.467$) & \textbf{0.449} ($+0.233$) & 0.242 ($+0.164$) & 0.004 \\
+\texttt{LightGBM[+AE+SV]} & \textbf{0.444} ($+0.320$) & \textbf{0.200} & \textbf{0.566} ($+0.467$) & \textbf{0.449} ($+0.233$) & 0.242 ($+0.164$) & 0.004 \\
 \midrule
 \texttt{MLP[S+T+AE]} & 0.411 ($+0.344$) & 0.172 & 0.512 ($+0.463$) & 0.431 ($+0.349$) & 0.243 ($+0.204$) & 0.039 \\
-\texttt{MLP[+SV shuffled]} (ctrl) & 0.376 ($+0.309$) & 0.144 & 0.475 ($+0.426$) & 0.408 ($+0.326$) & 0.234 ($+0.195$) & 0.047 \\
-\texttt{MLP[S+T+AE+SV]} (ours) & 0.428 ($+0.360$) & 0.184 & 0.540 ($+0.491$) & 0.414 ($+0.332$) & \textbf{0.253} ($+\mathbf{0.214}$) & \textbf{0.061} \\
-\texttt{MLP[+SV+Sat 1.5\,km]}$^\dagger$ & 0.433 ($+0.366$) & 0.189 & 0.555 ($+0.506$) & 0.428 ($+0.346$) & 0.245 ($+0.205$) & 0.054 \\
-\texttt{Station[3$\times$3 spatial]} & 0.426 ($+\mathbf{0.368}$) & 0.184 & 0.541 ($+\mathbf{0.514}$) & 0.428 ($+0.322$) & 0.250 ($+0.195$) & \textbf{0.061} \\
+\texttt{MLP[+SV shuf.]} & 0.376 ($+0.309$) & 0.144 & 0.475 ($+0.426$) & 0.408 ($+0.326$) & 0.234 ($+0.195$) & 0.047 \\
+\texttt{MLP[+AE+SV]} (ours) & 0.428 ($+0.360$) & 0.184 & 0.540 ($+0.491$) & 0.414 ($+0.332$) & \textbf{0.253} ($+\mathbf{0.214}$) & \textbf{0.061} \\
+\texttt{MLP[+SV+Sat]}$^\dagger$ & 0.433 ($+0.366$) & 0.189 & 0.555 ($+0.506$) & 0.428 ($+0.346$) & 0.245 ($+0.205$) & 0.054 \\
+\texttt{Station[3$\times$3]} & 0.426 ($+\mathbf{0.368}$) & 0.184 & 0.541 ($+\mathbf{0.514}$) & 0.428 ($+0.322$) & 0.250 ($+0.195$) & \textbf{0.061} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \\[2pt]
-\raggedright $^\dagger$Placebo grids have no 1.5\,km satellite patches; \texttt{MLP[+SV+Sat]} trains on the real arm and shares the \texttt{MLP[S+T+AE]} placebo floor ($0.0676$ main; $0.0394$ extrapolation).
+\raggedright\scriptsize $^\dagger$Placebo grids have no 1.5\,km satellite patches; \texttt{MLP[+SV+Sat]} trains on the real arm and shares the \texttt{MLP[S+T+AE]} placebo floor ($0.0676$ main; $0.0394$ extrapolation).
 \end{table}
 
 Two core findings answer RQ2. First, comparing raw and excess-over-placebo accuracy reveals a crucial distinction against gradient-boosted trees: same-input \texttt{LightGBM[S+T+AE+SV]} edges out \texttt{MLP[S+T+AE+SV]} on raw main correlation ($0.4440$ vs.\ $0.4275$, $\Delta=-0.0165$, 95\% CI $[-0.0284,-0.0036]$, $p=0.009$), but nearly twice as much of its main signal persists on placebo openings ($0.1240$ vs.\ $0.0676$; label-free placebo uplift $0.2160$ vs.\ $0.0817$). Consequently, \texttt{MLP[S+T+AE+SV]} significantly outperforms LightGBM in \emph{excess-over-placebo} correlation on both the main sample ($+0.3600$ vs.\ $+0.3201$, $\Delta=+0.0399$, 95\% CI $[+0.0054,+0.0766]$, $p=0.024$) and 2022--2023 temporal extrapolation ($+0.2139$ vs.\ $+0.1641$, $\Delta=+0.0498$, 95\% CI $[+0.0049,+0.0813]$, $p=0.027$; skill $0.0608$ vs.\ $0.0043$), as well as excess label-free targeting uplift ($+0.3318$ vs.\ $+0.2330$).
@@ -335,25 +339,27 @@ We also report informative negative ablations. Extending the cell MLP to a 3$\ti
 
 \begin{table}[!htbp]
 \centering
-\caption{Strictly unseen-city analog-station retrieval (aligned to exact training folds, six-outcome mean Pearson $r$ between query and retrieved neighbor responses).}
+\caption{Strictly unseen-city analog-station retrieval (aligned to exact training folds, six-outcome mean Pearson $r$ between query and retrieved neighbor responses; parentheses show excess over placebo).}
 \label{tab:retrieval}
 \footnotesize
-\setlength{\tabcolsep}{4pt}
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{lcccc}
 \toprule
- & \multicolumn{2}{c}{All main openings (41 cities)} & \multicolumn{2}{c}{AlphaEarth-covered (2018--2021)} \\
+ & \multicolumn{2}{c}{All openings (41 cities)} & \multicolumn{2}{c}{AlphaEarth (2018--21)} \\
 \cmidrule(lr){2-3}\cmidrule(lr){4-5}
-Embedding & Cross-city (real / exc.) & Same-city $>2$\,km & Cross-city (real / exc.) & Same-city $>2$\,km \\
+Embedding & Cross-city & Same-city $>2$\,km & Cross-city & Same-city $>2$\,km \\
 \midrule
-\texttt{AlphaEarth} (frozen) & 0.1683 ($+0.1087$) & 0.2676 ($+0.2166$) & 0.1683 ($+0.1087$) & 0.2676 ($+0.2166$) \\
-\texttt{State} (raw) & 0.2493 ($+0.1734$) & 0.2925 ($+0.2652$) & 0.2255 ($+0.1706$) & 0.2700 ($+0.2331$) \\
-\texttt{State + AlphaEarth} & 0.2802 ($+0.2180$) & 0.3386 ($+0.2706$) & 0.2524 ($+0.1996$) & 0.3440 ($+0.2407$) \\
+\texttt{AlphaEarth} (frozen) & 0.168 ($+0.109$) & 0.268 ($+0.217$) & 0.168 ($+0.109$) & 0.268 ($+0.217$) \\
+\texttt{State} (raw) & 0.249 ($+0.173$) & 0.293 ($+0.265$) & 0.226 ($+0.171$) & 0.270 ($+0.233$) \\
+\texttt{State + AlphaEarth} & 0.280 ($+0.218$) & 0.339 ($+0.271$) & 0.252 ($+0.200$) & 0.344 ($+0.241$) \\
 \midrule
-$z_{\text{MLP}}$[\texttt{S+AE}] & 0.3300 ($+0.2121$) & 0.3751 ($+0.2821$) & 0.3478 ($+0.2112$) & \textbf{0.4005} ($+0.2758$) \\
-$z_{\text{MLP}}$[\texttt{S+AE+SV}] & 0.3474 ($+\mathbf{0.2510}$) & 0.3823 ($+0.2873$) & \textbf{0.3539} ($+0.2285$) & 0.3895 ($+0.2637$) \\
-$z_{\text{MLP}}$[\texttt{S+AE+SV+Sat}] & \textbf{0.3511} ($+0.2423$) & \textbf{0.3858} ($+\mathbf{0.2954}$) & 0.3524 ($+\mathbf{0.2287}$) & 0.3857 ($+0.2558$) \\
+$z_{\text{MLP}}$[\texttt{S+AE}] & 0.330 ($+0.212$) & 0.375 ($+0.282$) & 0.348 ($+0.211$) & \textbf{0.401} ($+0.276$) \\
+$z_{\text{MLP}}$[\texttt{S+AE+SV}] & 0.347 ($+\mathbf{0.251}$) & 0.382 ($+0.287$) & \textbf{0.354} ($+0.229$) & 0.390 ($+0.264$) \\
+$z_{\text{MLP}}$[\texttt{S+AE+SV+Sat}] & \textbf{0.351} ($+0.242$) & \textbf{0.386} ($+\mathbf{0.295}$) & 0.352 ($+\mathbf{0.229}$) & 0.386 ($+0.256$) \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 Table~\ref{tab:retrieval} and Fig.~\ref{fig:detail}C evaluate embedding geometry directly via strictly unseen-city analog retrieval (matching training folds exactly so no test-city leakage occurs). Frozen observational \texttt{AlphaEarth} embeddings retrieve cross-city response analogs at only $r=0.1683$ ($+0.1087$ excess), and concatenating raw pre-opening state reaches $0.2802$ ($+0.2180$ excess). Supervising $z_i=f_\theta(S_i)$ with audited causal responses lifts cross-city retrieval to $0.3474$ ($+0.2510$ excess) for $z_{\text{MLP}}$[\texttt{S+AE+SV}]---more than doubling frozen AlphaEarth and gaining $+0.0672$ over raw \texttt{State+AlphaEarth} (95\% CI $[+0.0511,+0.0816]$, $p<0.001$; street-view increment $+0.0174$, $p=0.016$ real and $+0.0389$, $p=0.002$ excess). Adding the 1.5\,km satellite CNN further raises full-sample cross-city ($0.3511$) and same-city ($0.3858$, $+0.2954$ excess) retrieval, while performing identically to $z_{\text{MLP}}$[\texttt{S+AE+SV}] on the 2018--2021 AlphaEarth-covered subset ($0.3524$ vs.\ $0.3539$), confirming that the satellite branch primarily compensates for pre-2018 openings where AlphaEarth is absent.

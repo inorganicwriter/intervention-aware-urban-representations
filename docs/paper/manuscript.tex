@@ -330,6 +330,32 @@ Second, secondary modality ablations show that street-view imagery improves matc
 
 We also report informative negative ablations. Extending the cell MLP to a 3$\times$3 cross-cell attention architecture (\texttt{Station[3$\times$3 spatial]}) matches \texttt{MLP[S+T+AE+SV]} on both main ($0.4263$ vs.\ $0.4275$, excess $+0.3678$) and extrapolation ($0.2498$ vs.\ $0.2534$) with no statistically significant separation (all $p\ge 0.10$). Likewise, tabular dynamics pretraining on 879,948 untreated grids ($\ge 3$\,km from stations), masked tabular reconstruction pretraining, shared-encoder placebo bias heads, co-training on 70 multi-estimator columns (match+GSC+MC), and cross-station metric alignment loss all failed to improve upon clean match-only supervision (main real $r=0.398$--$0.425$, excess $+0.236$--$+0.328$).
 
+To evaluate practical station-level prediction accuracy directly in outcome units, Table~\ref{tab:station_error} reports centre-cell mean absolute error (MAE), root mean squared error (RMSE), and Pearson $r$ of \texttt{MLP[S+T+AE+SV]} against the training-fold mean baseline (\texttt{compute\_station\_error\_table.py}). On held-out 2015--2021 openings with complete 3-year post-opening observations ($N=2{,}452$--$2{,}572$ stations), the model reduces MAE by 6.9--12.7\% and lowers RMSE across all six outcomes ($r=0.398$--$0.522$). On recent 2022--2023 openings ($N=688$ stations, of which 330 have only one post-opening year and 358 have two), ranking correlations remain positive ($r=0.167$--$0.384$) and MAE improves on four outcomes (leisure, public services, business, and nighttime lights), whereas MAE slightly trails the training-fold mean on activity ($0.322$ vs.\ $0.314$) and daily consumption ($0.342$ vs.\ $0.329$). These recent-cohort errors combine model generalization error, finite-sample counterfactual estimation error, and truncated 1--2-year post-opening horizons.
+
+\begin{table}[!htbp]
+\centering
+\caption{Per-station centre-cell prediction error of \texttt{MLP[S+T+AE+SV]} versus the training-fold mean baseline across all six outcomes (averaged over 3 seeds). Complete-3yr main: held-out 2015--2021 openings with 3 post-opening years; Extrap.\ 2022--23: 688 recent openings with 1--2 post-opening years.}
+\label{tab:station_error}
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lrrrrrrrrrr}
+\toprule
+ & \multicolumn{5}{c}{Complete-3yr main ($N=2{,}452$--$2{,}572$)} & \multicolumn{5}{c}{Extrap.\ 2022--23 ($N=688$, 1--2\,yr)} \\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}
+Outcome & MAE$_{\text{mean}}$ & MAE$_{\text{ours}}$ & RMSE$_{\text{mean}}$ & RMSE$_{\text{ours}}$ & $r$ & MAE$_{\text{mean}}$ & MAE$_{\text{ours}}$ & RMSE$_{\text{mean}}$ & RMSE$_{\text{ours}}$ & $r$ \\
+\midrule
+Activity & 0.627 & \textbf{0.547} & 0.943 & \textbf{0.802} & 0.522 & \textbf{0.314} & 0.322 & \textbf{0.451} & 0.457 & 0.286 \\
+Daily cons. & 0.679 & \textbf{0.608} & 1.017 & \textbf{0.875} & 0.505 & \textbf{0.329} & 0.342 & 0.502 & \textbf{0.491} & 0.318 \\
+Leisure & 0.508 & \textbf{0.468} & 0.720 & \textbf{0.651} & 0.411 & 0.334 & \textbf{0.305} & 0.449 & \textbf{0.443} & 0.196 \\
+Business & 0.434 & \textbf{0.404} & 0.599 & \textbf{0.549} & 0.398 & 0.305 & \textbf{0.300} & 0.421 & \textbf{0.414} & 0.213 \\
+Public & 0.496 & \textbf{0.440} & 0.709 & \textbf{0.618} & 0.486 & 0.320 & \textbf{0.308} & 0.433 & \textbf{0.429} & 0.167 \\
+Lights & 0.270 & \textbf{0.245} & 0.382 & \textbf{0.339} & 0.463 & 0.251 & \textbf{0.246} & 0.356 & \textbf{0.333} & 0.384 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
 \begin{table}[!htbp]
 \centering
 \caption{Strictly unseen-city analog-station retrieval (aligned to exact training folds, six-outcome mean Pearson $r$ between query and retrieved neighbor responses; parentheses show excess over placebo).}
@@ -389,6 +415,48 @@ Cross-estimator MC (5 outcomes) & \texttt{AlphaEarth} (frozen) & 0.2658 & 0.1244
  & \texttt{State + AlphaEarth} & 0.4213 & 0.2268 & $+0.1945$ & --- \\
  & $z_{\text{change}}$[\texttt{S+AE+SV}] ($\Delta Y$) & \textbf{0.5408} & 0.3231 & $+0.2176$ & --- \\
  & $z_{\text{causal}}$[\texttt{S+AE+SV}] ($\hat{\tau}$) & 0.4965 & \textbf{0.2523} & $+\mathbf{0.2442}$ & $+0.0266$ ($[-0.0039,+0.0546]$, $p=0.092$) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Three mechanism diagnostics (\texttt{scripts/representation/eval\_mechanism\_diagnostics.py}, Table~\ref{tab:mechanism}) clarify what counterfactual supervision removes from $z$-space and define the boundary conditions of the retrieval gain. First, fixing each encoder's $k=10$ real-arm cross-city neighbors once and decomposing their observed change into $\Delta Y = \hat{\tau} + \widehat{\Delta Y(0)}$ shows that on non-transfer centre stations, $z_{\text{causal}}$[\texttt{S+AE+SV}] matches $z_{\text{change}}$[\texttt{S+AE+SV}] on causal response $\hat{\tau}$ ($0.4175$ vs.\ $0.4168$, $p=0.975$) while reducing counterfactual control-growth correlation $\widehat{\Delta Y(0)}$ by $-0.1441$ ($0.3580$ vs.\ $0.5022$, 95\% CI $[-0.1636,-0.1269]$, $p<0.001$; even below raw \texttt{State+AlphaEarth} at $0.4007$). The same decomposition holds without street view ($z_{\text{causal}}$[\texttt{S+AE}] vs.\ $z_{\text{change}}$[\texttt{S+AE}]: $\widehat{\Delta Y(0)}$ drops by $-0.1251$, $p<0.001$), confirming inside the real arm alone that counterfactual supervision strips background growth trajectories out of neighborhood similarity while preserving causal response alignment.
+
+Second, removing street view (\texttt{state\_ae\_e5} vs.\ \texttt{change\_ae\_e5}) eliminates real-vs-placebo street-view coverage asymmetry (2,114/2,610 real centre stations vs.\ 0/541 placebo). Without street view, placebo retrieval still decreases in the same direction (non-transfer centre $-0.0370$, $p=0.089$; all cells $-0.0156$, $p=0.036$), yet the net excess gap between $z_{\text{causal}}$ and $z_{\text{change}}$ narrows and is no longer statistically significant ($+0.0240$, $p=0.342$ on non-transfer centres; $+0.0019$, $p=0.835$ on all cells), indicating that the significant placebo-excess separation in Table~\ref{tab:supervision} interacts with multimodal street-view inputs. Third, conditioning retrieval on a shared candidate pool of stations with identical transfer status, identical new-line/extension type, and matched accessibility gain ($|\Delta\text{gain}_{\log d}|\le 0.25$, covering 93.5\% of centre queries; $|\Delta\text{gain}_{\log d}|\le 0.50$, 97.3\%) collapses frozen \texttt{AlphaEarth} to $r=0.0605$--$0.0709$ (excess $+0.0301$--$+0.0437$) and \texttt{State+AlphaEarth} to $0.1944$--$0.2134$, while $z_{\text{causal}}$[\texttt{S+AE+SV}] retains $r=0.3777$--$0.3806$ (excess $+0.2811$--$+0.3025$). Inside these $T$-matched candidate pools, $z_{\text{causal}}$ and $z_{\text{change}}$ perform similarly ($p=0.26$--$0.72$), because conditioning the candidate pool on $T$ already filters much of the station-type confounding.
+
+\begin{table}[!htbp]
+\centering
+\caption{Mechanism diagnostics for learned representations (41 held-out cities, 2,000-resample city-clustered bootstrap). Panel A: fixed-neighbour real-arm decomposition ($\Delta Y=\hat{\tau}+\widehat{\Delta Y(0)}$) on non-transfer centre stations. Panel B: no-streetview robustness (\texttt{S+AE} only). Panel C: $T$-conditioned shared-pool retrieval ($|\Delta\text{gain}_{\log d}|\le 0.25$, 93.5\% query coverage).}
+\label{tab:mechanism}
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llrrrr}
+\toprule
+\multicolumn{6}{l}{\textbf{Panel A: Fixed-neighbour decomposition (non-transfer centre, real arm, $N=2{,}372$)}} \\
+ & Embedding & $\Delta Y$ & $\hat{\tau}$ & $\widehat{\Delta Y(0)}$ & $z_{\text{causal}}-z_{\text{change}}$ on $\widehat{\Delta Y(0)}$ (95\% CI, $p$) \\
+\midrule
+ & \texttt{State + AlphaEarth} & 0.4797 & 0.2923 & 0.4007 & --- \\
+ & $z_{\text{change}}$[\texttt{S+AE+SV}] & 0.6093 & 0.4168 & 0.5022 & --- \\
+ & $z_{\text{causal}}$[\texttt{S+AE+SV}] & 0.5596 & \textbf{0.4175} & \textbf{0.3580} & $-0.1441$ ($[-0.1636,-0.1269]$, $p<0.001$) \\
+ & $z_{\text{change}}$[\texttt{S+AE}] & 0.5972 & 0.3893 & 0.5253 & --- \\
+ & $z_{\text{causal}}$[\texttt{S+AE}] & 0.5500 & 0.3763 & \textbf{0.4002} & $-0.1251$ ($[-0.1413,-0.1096]$, $p<0.001$) \\
+\midrule
+\multicolumn{6}{l}{\textbf{Panel B: No-streetview robustness (non-transfer centre vs.\ all main, \texttt{S+AE} only)}} \\
+Subset & Embedding & Real & Placebo & Excess & $z_{\text{causal}}-z_{\text{change}}$ excess (95\% CI, $p$) \\
+\midrule
+Non-trf.\ ctr. & $z_{\text{change}}$[\texttt{S+AE}] & 0.3893 & 0.1544 & $+0.2349$ & --- \\
+ & $z_{\text{causal}}$[\texttt{S+AE}] & 0.3763 & 0.1174 & $+0.2589$ & $+0.0240$ ($[-0.0283,+0.0673]$, $p=0.342$) \\
+All main & $z_{\text{change}}$[\texttt{S+AE}] & 0.3437 & 0.1336 & $+0.2102$ & --- \\
+ & $z_{\text{causal}}$[\texttt{S+AE}] & 0.3300 & 0.1179 & $+0.2121$ & $+0.0019$ ($[-0.0169,+0.0208]$, $p=0.835$) \\
+\midrule
+\multicolumn{6}{l}{\textbf{Panel C: $T$-conditioned shared-pool retrieval (centre stations, $|\Delta\text{gain}_{\log d}|\le 0.25$)}} \\
+ & Embedding & Real & Placebo & Excess & $z_{\text{causal}}-z_{\text{change}}$ excess (95\% CI, $p$) \\
+\midrule
+ & \texttt{AlphaEarth} (frozen) & 0.0605 & 0.0304 & $+0.0301$ & --- \\
+ & \texttt{State + AlphaEarth} & 0.1944 & 0.0032 & $+0.1912$ & --- \\
+ & $z_{\text{change}}$[\texttt{S+AE+SV}] & 0.3750 & 0.0993 & $+0.2757$ & --- \\
+ & $z_{\text{causal}}$[\texttt{S+AE+SV}] & \textbf{0.3777} & 0.0966 & $+\mathbf{0.2811}$ & $+0.0054$ ($[-0.0281,+0.0405]$, $p=0.722$) \\
 \bottomrule
 \end{tabular}%
 }

@@ -16,7 +16,7 @@ from urban_intervention.data.registry import iter_datasets, missing_concrete_pat
 
 def test_project_root_and_canonical_layers_exist():
     assert Path(__file__).resolve().parents[2] == PROJECT_ROOT
-    for layer in ("catalog", "reference", "curated", "labels", "panels", "causal"):
+    for layer in ("catalog", "reference", "curated", "causal", "cell_inputs", "pretrain_inputs"):
         assert (ACTIVE_DIR / layer).is_dir()
     for layer in ("raw", "staging"):
         assert (ARCHIVE_DIR / layer).is_dir()

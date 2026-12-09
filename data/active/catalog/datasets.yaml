@@ -161,14 +161,6 @@ datasets:
     coverage: {files: 1710, bytes: 2210944189}
     quality: {sha256_complete: true, source_filenames_modified: false}
     status: organized_and_audited
-  nbs_hpi_city_year:
-    layer: label
-    path: data/active/labels/housing/city_hpi/hpi_city_yearly.parquet
-    source: nbs_70city
-    spatial_unit: city
-    coverage: {cities: 37, years: [2021, 2026]}
-    deprecated_expanded_asset: data/labels/housing/city_hpi/all_cities_hpi_yearly.parquet
-    status: city_level_valid_expanded_grid_assets_deprecated
   housing_community_registry:
     layer: reference
     path: data/active/reference/housing/community_registry.parquet
@@ -201,27 +193,6 @@ datasets:
     sources: [lianjia_purchased, internet_archive_wayback, anjuke_cross_section, open_research]
     primary_key: [observation_id]
     status: complete_source_preserving
-  housing_grid_month:
-    layer: panel
-    path: data/active/panels/housing_grid_month
-    primary_key: [city_key, grid_id, observed_month]
-    partitioning: city_file_with_source_companion
-    coverage: {cities: 44}
-    status: complete
-  housing_grid_quarter:
-    layer: panel
-    path: data/active/panels/housing_grid_quarter
-    primary_key: [city_key, grid_id, observed_quarter]
-    partitioning: city_file_with_source_companion
-    coverage: {cities: 44}
-    status: complete
-  housing_grid_year:
-    layer: panel
-    path: data/active/panels/housing_grid_year
-    primary_key: [city_key, grid_id, observed_year]
-    partitioning: city_file_with_source_companion
-    coverage: {cities: 44}
-    status: complete
   canonical_metro_station_events:
     layer: reference
     path: data/active/reference/transit/canonical_station_events.parquet
@@ -251,28 +222,6 @@ datasets:
     source: station_issue_resolution
     coverage: {rows: 68, outside_active_city_universe: 18, merged_duplicates: 22, primary_design_excluded: 26, competing_events: 2}
     status: complete
-  lianjia_transaction_grid_year:
-    layer: label
-    path: data/active/labels/housing/transaction_price/lianjia
-    source: lianjia_purchased
-    primary_key: [city_key, grid_id, year]
-    coverage: {cities: 22, rows: 211337}
-    variants: [nearest_grid, aoi_buffer]
-    status: blocked_pending_explicit_variant_policy
-  wayback_housing_grid_year:
-    layer: label
-    path: data/active/labels/housing/historical_snapshot/wayback
-    source: internet_archive_wayback
-    primary_key: [city_key, grid_id, year]
-    coverage: {cities: 42, rows: 11922}
-    status: usable_with_caveats
-  anjuke_listing_grid:
-    layer: label
-    path: data/active/labels/housing/listing_price/anjuke
-    source: anjuke_cross_section
-    primary_key: [city_key, grid_id]
-    coverage: {cities: 43, rows: 63997, temporal: cross_section}
-    status: complete_cross_section
   causal_labels_production:
     layer: causal_release
     path: data/active/causal/releases/production

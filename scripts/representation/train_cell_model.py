@@ -78,6 +78,8 @@ def main(argv=None) -> int:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--ensemble", type=int, default=1)
     parser.add_argument("--shuffle-streetview", action="store_true")
+    parser.add_argument("--target-prefix", default="y", choices=["y", "change"],
+                        help="Target column prefix: 'y' (causal effect) or 'change' (raw post-opening change)")
     args = parser.parse_args(argv)
 
     cells_dir, out = ROOT / args.cells, ROOT / args.out
@@ -90,11 +92,13 @@ def main(argv=None) -> int:
         ae = pd.read_parquet(cells_dir / "alphaearth.parquet").set_index("unit_id")
         state = state.join(ae[[c for c in ae if c.startswith("A") and c[1:].isdigit()]])
     treatment = pd.read_parquet(cells_dir / "treatment.parquet").reindex(cells.index)
-    y = cells[[f"y:{o}" for o in TARGETS]].to_numpy(np.float32)
+    y_causal = cells[[f"y:{o}" for o in TARGETS]].to_numpy(np.float32)
+    y = cells[[f"{args.target_prefix}:{o}" for o in TARGETS]].to_numpy(np.float32)
     w = cells["weight"].to_numpy(np.float32)
     city = cells["city_key"].to_numpy()
     fake = cells["is_fake"].to_numpy(bool)
-    trainable = cells["sample"].eq("main").to_numpy() & np.isfinite(y).any(axis=1) & (w > 0)
+    trainable = (cells["sample"].eq("main").to_numpy() & np.isfinite(y_causal).any(axis=1)
+                 & np.isfinite(y).any(axis=1) & (w > 0))
     images = image_index = None
     arms = ["real", "placebo"]
     if "satellite" in args.inputs:
